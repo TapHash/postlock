@@ -4,10 +4,14 @@ import (
 	"archive/tar"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestExtractedArchiveDefaultsToPrivatePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ACLs are not represented by POSIX permission bits")
+	}
 	dir := t.TempDir()
 	encrypted := filepath.Join(dir, "private.tar.plk")
 	lockTar(t, encrypted, []tar.Header{
