@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	maxIdentityFileBytes = 1 << 20
+	maxIdentityFileBytes  = 1 << 20
 	maxPublicKeyFileBytes = 16 << 10
 )
 
