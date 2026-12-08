@@ -66,7 +66,8 @@ jobs:
       - name: Cross-check browser and desktop encryption
         run: |
           POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
-          node ../web/test/interop.mjs
+          node ../web/test/interop.mjs --write
+          POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
       - name: Fuzz untrusted file parsers
         run: |
           go test -run=^$ -fuzz=FuzzDecrypt -fuzztime=10s ./internal/plk
