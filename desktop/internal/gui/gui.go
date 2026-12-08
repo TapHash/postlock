@@ -440,8 +440,6 @@ func unlockFlow(paths []string) {
 	}
 	var opener core.Opener
 	keyPaths := append(append([]string{}, plan.Key...), plan.Dual...)
-	passwordPaths := append(append([]string{}, plan.Password...), plan.Dual...)
-
 	if len(keyPaths) > 0 {
 		id, ok := unlockMyKey(len(keyPaths))
 		if !ok {
@@ -451,59 +449,66 @@ func unlockFlow(paths []string) {
 			opener.Identities = append(opener.Identities, id)
 		}
 	}
-	if len(passwordPaths) > 0 {
-		prompt := "Enter the password for " + describe(passwordPaths) + "."
-		if len(plan.Dual) > 0 {
-			prompt = "Enter the separate second-factor password for " + describe(plan.Dual) + "."
-		}
-		p, err := zenity.Entry(prompt, dialogOptions(zenity.HideText(), zenity.Width(560))...)
-		if err != nil {
-			return
-		}
-		opener.Password = p
-	}
 
-	todo := append(append(append([]string{}, plan.Password...), plan.Key...), plan.Dual...)
-	if len(todo) == 0 {
-		if len(skipped) > 0 {
-			summarize("Unlocked", "", nil, nil, skipped)
-		}
-		return
-	}
 	opts := core.UnlockOptions{Extract: true, AutoRename: true}
 	var results []core.Result
 	var failures []failure
-	for len(todo) > 0 {
-		current := opener
-		res, fails := runBatch("Unlocking", todo, func(p string, progress func(int64, int64)) (core.Result, error) {
-			o := opts
-			o.Progress = progress
-			return core.Unlock(p, current, o)
-		})
-		results = append(results, res...)
-		todo = nil
-		// Files that rejected the password get another chance.
-		var pwWrong []string
-		for _, f := range fails {
-			if errors.Is(f.err, core.ErrWrongSecret) && slices.Contains(plan.Password, f.path) {
-				pwWrong = append(pwWrong, f.path)
-			} else {
-				failures = append(failures, f)
+	process := func(paths []string, current core.Opener, retryPassword bool) {
+		todo := append([]string(nil), paths...)
+		for len(todo) > 0 {
+			res, fails := runBatch("Unlocking", todo, func(p string, progress func(int64, int64)) (core.Result, error) {
+				o := opts
+				o.Progress = progress
+				return core.Unlock(p, current, o)
+			})
+			results = append(results, res...)
+			todo = nil
+			if !retryPassword {
+				failures = append(failures, fails...)
+				break
 			}
+			var wrong []string
+			for _, f := range fails {
+				if errors.Is(f.err, core.ErrWrongSecret) {
+					wrong = append(wrong, f.path)
+				} else {
+					failures = append(failures, f)
+				}
+			}
+			if len(wrong) == 0 {
+				break
+			}
+			p, err := zenity.Entry(fmt.Sprintf("That password didn't open %s. Try another password?", describe(wrong)),
+				dialogOptions(zenity.HideText(), zenity.OKLabel("Try again"), zenity.Width(560))...)
+			if err != nil {
+				for _, path := range wrong {
+					failures = append(failures, failure{path, errors.New("wrong password")})
+				}
+				break
+			}
+			current.Password = p
+			todo = wrong
 		}
-		if len(pwWrong) == 0 {
-			break
-		}
-		p, err := zenity.Entry(fmt.Sprintf("That password didn't open %s. Try another password?", describe(pwWrong)),
-			dialogOptions(zenity.HideText(), zenity.OKLabel("Try again"), zenity.Width(560))...)
+	}
+
+	process(plan.Key, opener, false)
+	if len(plan.Dual) > 0 {
+		p, err := zenity.Entry("Enter the separate second-factor password for "+describe(plan.Dual)+".",
+			dialogOptions(zenity.HideText(), zenity.Width(560))...)
 		if err != nil {
-			for _, w := range pwWrong {
-				failures = append(failures, failure{w, errors.New("wrong password")})
-			}
-			break
+			return
 		}
-		opener = core.Opener{Password: p, Identities: append([]*core.Identity(nil), opener.Identities...)}
-		todo = pwWrong
+		dualOpener := opener
+		dualOpener.Password = p
+		process(plan.Dual, dualOpener, true)
+	}
+	if len(plan.Password) > 0 {
+		p, err := zenity.Entry("Enter the password for "+describe(plan.Password)+".",
+			dialogOptions(zenity.HideText(), zenity.Width(560))...)
+		if err != nil {
+			return
+		}
+		process(plan.Password, core.Opener{Password: p}, true)
 	}
 	summarize("Unlocked", "", results, failures, skipped)
 }
