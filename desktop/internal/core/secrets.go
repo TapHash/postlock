@@ -148,13 +148,16 @@ func ParseIdentityText(text string) (*Identity, error) {
 				return nil, errors.New("the key file contains more than one key")
 			}
 			raw, err := b64.DecodeString(line[len(secretPrefix):])
-			if err != nil || len(raw) != 64+checksumSize || !bytes.Equal(raw[64:], checksum(secretPrefix, raw[:64])) {
+			if err != nil {
+				return nil, errors.New("the key file is damaged")
+			}
+			defer clear(raw)
+			if len(raw) != 64+checksumSize || !bytes.Equal(raw[64:], checksum(secretPrefix, raw[:64])) {
 				return nil, errors.New("the key file is damaged")
 			}
 			if outer, err = plk.NewKEMIdentity(raw[:64]); err != nil {
 				return nil, errors.New("the key file is damaged")
 			}
-			clear(raw)
 		case strings.HasPrefix(line, "AGE-SECRET-KEY-PQ-1"):
 			if inner != nil {
 				return nil, errors.New("the key file contains more than one key")
