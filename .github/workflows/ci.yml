@@ -57,15 +57,24 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
           cache-dependency-path: desktop/go.sum
+      - name: Install Rust toolchain for independent ML-KEM oracle
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.87.0
+          components: rustfmt, clippy
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go.mod and go.sum are tidy
         run: go mod tidy -diff
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - name: Cross-check browser and desktop encryption
+      - name: Cross-check Go, JavaScript and independent RustCrypto ML-KEM
         run: |
           POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
+          mkdir -p ../web/test/vectors/rust
+          cargo fmt --manifest-path ../tools/mlkem-rust-vectors/Cargo.toml -- --check
+          cargo clippy --manifest-path ../tools/mlkem-rust-vectors/Cargo.toml --all-targets -- -D warnings
+          cargo run --release --manifest-path ../tools/mlkem-rust-vectors/Cargo.toml -- ../web/test/vectors/go/mlkem-seeds.json ../web/test/vectors/rust/mlkem-seeds.json
           node ../web/test/interop.mjs --write
           POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
       - name: Fuzz untrusted file parsers and ML-KEM key imports
