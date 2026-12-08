@@ -755,6 +755,68 @@ func TestIdentityText(t *testing.T) {
 	}
 }
 
+func TestIdentityTextRejectsEverySeedAndChecksumByteMutation(t *testing.T) {
+	id := newID(t)
+	text := id.Text()
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], secretPrefix) {
+		t.Fatal("unexpected identity text encoding")
+	}
+	raw, err := b64.DecodeString(strings.TrimPrefix(lines[1], secretPrefix))
+	if err != nil || len(raw) != 64+checksumSize {
+		t.Fatalf("decode seed: len=%d err=%v", len(raw), err)
+	}
+	defer clear(raw)
+
+	for i := range raw {
+		mutated := bytes.Clone(raw)
+		mutated[i] ^= 1
+		badLine := secretPrefix + b64.EncodeToString(mutated)
+		clear(mutated)
+		badText := strings.Replace(text, lines[1], badLine, 1)
+		if _, err := ParseIdentityText(badText); err == nil {
+			t.Fatalf("accepted a one-bit mutation at encoded seed/checksum byte %d", i)
+		}
+	}
+}
+
+func TestIdentityTextRejectsDuplicateSecretLines(t *testing.T) {
+	id := newID(t)
+	lines := strings.Split(strings.TrimSpace(id.Text()), "\n")
+	for name, text := range map[string]string{
+		"duplicate ML-KEM seed": lines[0] + "\n" + lines[1] + "\n" + lines[1],
+		"duplicate X-Wing key":  lines[0] + "\n" + lines[0] + "\n" + lines[1],
+	} {
+		if _, err := ParseIdentityText(text); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func FuzzParseIdentityText(f *testing.F) {
+	id, err := GenerateIdentity()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(id.Text())
+	f.Add("")
+	f.Add("POSTLOCK-SECRET-KEY-1")
+	f.Fuzz(func(t *testing.T, text string) {
+		parsed, err := ParseIdentityText(text)
+		if err != nil {
+			return
+		}
+		if parsed == nil || parsed.Outer == nil || parsed.Inner == nil {
+			t.Fatal("parser returned an incomplete identity without an error")
+		}
+		seed := parsed.Outer.Seed()
+		if len(seed) != 64 {
+			t.Fatalf("successful parse returned a %d-byte ML-KEM seed", len(seed))
+		}
+		clear(seed)
+	})
+}
+
 func TestKeyStore(t *testing.T) {
 	ks := KeyStore{Dir: filepath.Join(t.TempDir(), "keys")}
 	if _, err := ks.Create("short"); err == nil {
