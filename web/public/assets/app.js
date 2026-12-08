@@ -420,14 +420,17 @@
     unlockKeyBytes = null;
     $("unlock-key-file-name").textContent = "";
     if (!f) return;
+    let bytes = null;
     try {
-      const bytes = await readKeyBytes(f);
+      bytes = await readKeyBytes(f);
       const { sealed } = await PL.keyFileInfo(bytes);
       unlockKeyBytes = bytes;
+      bytes = null; // ownership moved to unlockKeyBytes
       $("unlock-key").value = "";
       $("unlock-key-file-name").textContent = "Using " + f.name;
       $("unlock-keypass-wrap").hidden = !sealed;
     } catch (err) {
+      if (bytes) bytes.fill(0);
       unlockKeyBytes = null;
       setStatus($("unlock-status"), "error", explain(err));
     }
@@ -597,13 +600,17 @@
     if (findKeyBytes) findKeyBytes.fill(0);
     findKeyBytes = null;
     if (!f) return;
+    let bytes = null;
     try {
-      findKeyBytes = await readKeyBytes(f);
-      const { sealed } = await PL.keyFileInfo(findKeyBytes);
+      bytes = await readKeyBytes(f);
+      const { sealed } = await PL.keyFileInfo(bytes);
+      findKeyBytes = bytes;
+      bytes = null; // ownership moved to findKeyBytes
       $("findpub-name").textContent = f.name;
       $("findpub-pw-wrap").hidden = !sealed;
       setStatus($("findpub-status"), "", "");
     } catch (err) {
+      if (bytes) bytes.fill(0);
       findKeyBytes = null;
       setStatus($("findpub-status"), "error", explain(err));
     }
