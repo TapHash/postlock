@@ -10,9 +10,9 @@ happens on your own device.
 
 - **Two independent layers** on every file, each with its own key. Locked to a key:
   ML-KEM-1024 + AES-256-GCM outside, X-Wing (ML-KEM-768 + X25519) + ChaCha20-Poly1305 inside.
-  Locked with a password: Argon2id + AES-256-GCM outside, scrypt + ChaCha20-Poly1305 inside
-  (symmetric only, which needs no KEM; see [SECURITY.md](SECURITY.md)). An attacker has to
-  break both layers.
+  Locked with a password: Argon2id + AES-256-GCM outside, scrypt + ChaCha20-Poly1305 inside.
+  **Dual-Factor mode** requires a Postlock private key for the outer layer and a separate
+  password for the inner layer. See [SECURITY.md](SECURITY.md) for the threat model.
 - **Web app**: lock and unlock text and files in the browser. Nothing is uploaded; the page's
   Content Security Policy forbids it from opening any network connection.
 - **Desktop app** (Windows, macOS, Linux): right-click any file or folder to lock it,
@@ -25,7 +25,8 @@ happens on your own device.
 | | Outer layer (PLK1) | Inner layer (age v1) |
 |---|---|---|
 | Key mode | ML-KEM-1024 (FIPS 203) | X-Wing: ML-KEM-768 + X25519 |
-| Password mode | Argon2id (256 MiB, t=3, p=4) | scrypt (N=2^18) |
+| Password mode | Argon2id (256 MiB, t=3, p=4) | scrypt (N=2^18, same password) |
+| Dual-Factor mode | ML-KEM-1024 | scrypt (N=2^18, separate password) |
 | File key | 256-bit | 128-bit |
 | Payload | AES-256-GCM, 64 KiB STREAM | ChaCha20-Poly1305, 64 KiB STREAM |
 | Desktop | Go stdlib + x/crypto/argon2 | `filippo.io/age` v1.4.0 |
@@ -105,6 +106,7 @@ node web/test/interop.mjs                      # browser code vs. files written 
 postlock lock report.pdf                 # asks for a password
 postlock lock --me Photos/               # lock a folder to your own post-quantum key
 postlock lock -r plk1… contract.pdf      # lock for someone else
+postlock lock --dual-factor --to plk1… contract.pdf  # require key and separate password
 postlock unlock report.pdf.plk
 postlock key new | show | backup FILE | import FILE
 postlock install                         # right-click menu (Windows, Linux)
