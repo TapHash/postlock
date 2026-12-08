@@ -58,7 +58,13 @@ jobs:
           check-latest: true
           cache-dependency-path: desktop/go.sum
       - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            gofmt -d $files
+            printf '%s\n' "$files"
+            exit 1
+          fi
       - name: go.mod and go.sum are tidy
         run: go mod tidy -diff
       - name: govulncheck
