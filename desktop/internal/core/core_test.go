@@ -371,7 +371,7 @@ func TestDualFactorRoundTrip(t *testing.T) {
 	if len(plan.Dual) != 1 || len(plan.Password)+len(plan.Key) != 0 {
 		t.Fatalf("unexpected unlock plan: %+v", plan)
 	}
-	out, err := Unlock(res.Dst, opener, UnlockOptions{})
+	out, err := Unlock(res.Dst, opener, UnlockOptions{AutoRename: true})
 	if err != nil {
 		t.Fatal(err)
 	}
