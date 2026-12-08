@@ -319,10 +319,12 @@
       }
     }
     if (!fileKey) throw wrong();
-    if (!equal(await headerMac(fileKey, raw), mac)) throw damaged("This file’s header was changed after it was locked.");
-    const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
-    fileKey.fill(0);
-    return payloadKey;
+    try {
+      if (!equal(await headerMac(fileKey, raw), mac)) throw damaged("This file’s header was changed after it was locked.");
+      return hkdf(fileKey, salt, "postlock/v1 payload");
+    } finally {
+      fileKey.fill(0);
+    }
   }
 
   // --------------------------------------------------------------- payload
