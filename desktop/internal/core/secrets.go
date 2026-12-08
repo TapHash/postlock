@@ -263,6 +263,33 @@ func (o Opener) layers() ([]plk.Identity, []age.Identity, error) {
 	return outer, inner, nil
 }
 
+// closeOnEOFReader keeps the outer PLK reader's plaintext buffers from
+// surviving after the inner age stream is consumed or abandoned.
+type closeOnEOFReader struct {
+	r      io.Reader
+	closer io.Closer
+	closed bool
+}
+
+func (r *closeOnEOFReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err != nil {
+		_ = r.Close()
+	}
+	return n, err
+}
+
+func (r *closeOnEOFReader) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	if r.closer != nil {
+		return r.closer.Close()
+	}
+	return nil
+}
+
 // openLayers peels both layers off r and returns the plaintext reader.
 func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 	outerIDs, innerIDs, err := o.layers()
@@ -285,6 +312,19 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 	case err != nil:
 		return nil, err
 	}
+
+	outerCloser, _ := outer.(io.Closer)
+	keepOuterOpen := false
+	defer func() {
+		if !keepOuterOpen && outerCloser != nil {
+			_ = outerCloser.Close()
+		}
+	}()
+	// Make sure the PLK reader is closed even when age stops on an error.
+	if outerCloser != nil {
+		outer = &closeOnEOFReader{r: outer, closer: outerCloser}
+	}
+
 	if dual {
 		outer, err = requireInnerScrypt(outer)
 		if err != nil {
@@ -298,6 +338,11 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 			return nil, ErrWrongSecret
 		}
 		return nil, fmt.Errorf("inner layer: %w", err)
+	}
+
+	keepOuterOpen = true
+	if outerCloser != nil {
+		return &closeOnEOFReader{r: inner, closer: outerCloser}, nil
 	}
 	return inner, nil
 }
