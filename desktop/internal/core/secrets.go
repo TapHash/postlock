@@ -338,7 +338,7 @@ func UnlockBytes(data []byte, o Opener) ([]byte, error) {
 	}
 	return io.ReadAll(r)
 }
- 
+
 func requireInnerScrypt(r io.Reader) (io.Reader, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var header bytes.Buffer
