@@ -82,6 +82,8 @@ func (w *writer) clearBuffers() {
 	clear(w.out[:cap(w.out)])
 	w.buf = nil
 	w.out = nil
+	w.aead = nil
+	w.dst = nil
 }
 
 // writeFull handles legal short writes and rejects a writer that makes no
