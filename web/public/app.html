@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Postlock web app: lock and unlock in your browser</title>
+  <meta name="description" content="Lock and unlock files and messages with post-quantum encryption, right in your browser. Nothing is uploaded.">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1d2bd8">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="vendor/age.js" defer></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the app</a>
+
+  <header class="site-header app-header on-ultra">
+    <div class="wrap">
+      <a class="brand" href="./" aria-label="Postlock home">
+        <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#fff"/><path d="M176 232v-52a80 80 0 0 1 160 0v52" fill="none" stroke="#1d2bd8" stroke-width="36" stroke-linecap="round"/><rect x="120" y="224" width="272" height="200" rx="40" fill="#1d2bd8"/><g fill="#fff"><circle cx="190" cy="282" r="15"/><circle cx="256" cy="270" r="15"/><circle cx="322" cy="258" r="15"/><circle cx="198" cy="346" r="15"/><circle cx="264" cy="334" r="15"/><circle cx="330" cy="322" r="15"/></g><circle cx="232" cy="378" r="15" fill="#ffb020"/></svg>
+        Postlock
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a class="nav-hide" href="./#how">How it works</a>
+        <a class="nav-hide" href="./#security">Security</a>
+        <a href="./#download">Desktop app</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap app-main" id="main">
+    <noscript><p class="noscript">The web app needs JavaScript to encrypt in your browser. The <a href="./#download">desktop app</a> works without it.</p></noscript>
+
+    <div class="app-intro">
+      <div>
+        <h1>Lock and unlock</h1>
+        <p>Post-quantum encryption for files and messages, done entirely in this tab. Close it and nothing is left behind.</p>
+      </div>
+      <span class="local-badge">Nothing leaves your device</span>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Postlock tools">
+      <button type="button" role="tab" id="tab-lock" aria-controls="panel-lock" aria-selected="true">Lock</button>
+      <button type="button" role="tab" id="tab-unlock" aria-controls="panel-unlock" aria-selected="false" tabindex="-1">Unlock</button>
+      <button type="button" role="tab" id="tab-keys" aria-controls="panel-keys" aria-selected="false" tabindex="-1">Keys</button>
+    </div>
+
+    <!-- LOCK -->
+    <section class="panel" role="tabpanel" id="panel-lock" aria-labelledby="tab-lock">
+      <form id="lock-form" novalidate>
+        <fieldset class="field-group">
+          <legend>What do you want to lock?</legend>
+          <div class="segmented">
+            <label><input type="radio" name="lock-input" value="files" checked><span>Files</span></label>
+            <label><input type="radio" name="lock-input" value="text"><span>A message</span></label>
+          </div>
+          <div data-show="lock-input=files">
+            <label class="dropzone" id="lock-drop">
+              <input type="file" id="lock-files" multiple>
+              <strong>Drop files here, or click to choose</strong>
+              <span>They’re read by this page only, never uploaded.</span>
+            </label>
+            <ul class="file-list" id="lock-file-list" aria-live="polite"></ul>
+          </div>
+          <div data-show="lock-input=text" hidden>
+            <label class="field"><span>Message</span>
+              <textarea id="lock-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="field-group">
+          <legend>How should it be locked?</legend>
+          <div class="segmented">
+            <label><input type="radio" name="lock-method" value="password" checked><span>With a password</span></label>
+            <label><input type="radio" name="lock-method" value="key"><span>For a public key</span></label>
+          </div>
+          <div data-show="lock-method=password">
+            <div class="pw-row">
+              <label class="field"><span>Password</span>
+                <input type="password" id="lock-pw" autocomplete="new-password" spellcheck="false" aria-describedby="lock-pw-hint">
+              </label>
+              <button type="button" class="btn btn-quiet" id="lock-pw-gen">Generate</button>
+              <button type="button" class="btn btn-quiet" id="lock-pw-show" aria-pressed="false">Show</button>
+            </div>
+            <div class="strength" id="lock-pw-strength" data-level="0" aria-hidden="true"><i></i></div>
+            <p class="hint" id="lock-pw-hint">Use at least 12 characters. Anyone with the password can unlock, and nobody can recover it if it’s lost.</p>
+            <label class="field" id="lock-pw2-field"><span>Type it again</span>
+              <input type="password" id="lock-pw2" autocomplete="new-password" spellcheck="false">
+            </label>
+          </div>
+          <div data-show="lock-method=key" hidden>
+            <label class="field"><span>Public keys</span>
+              <textarea id="lock-keys" class="mono" rows="4" spellcheck="false" autocomplete="off" placeholder="age1pq1…" aria-describedby="lock-keys-hint"></textarea>
+            </label>
+            <p class="hint" id="lock-keys-hint">Paste one or more post-quantum public keys, one per line. Only their owners will be able to unlock.</p>
+            <div class="row">
+              <label class="btn btn-quiet btn-small">Load a public-key.txt file<input type="file" id="lock-keys-file" class="visually-hidden" accept=".txt,text/plain"></label>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="actions">
+          <button type="submit" class="btn btn-primary" id="lock-go">Lock</button>
+          <span class="hint">Passwords take a few seconds per item. That slowness is what makes guessing expensive.</span>
+        </div>
+        <p class="status" id="lock-status" role="status" aria-live="polite"></p>
+        <div class="output" id="lock-output"></div>
+      </form>
+    </section>
+
+    <!-- UNLOCK -->
+    <section class="panel" role="tabpanel" id="panel-unlock" aria-labelledby="tab-unlock" hidden>
+      <form id="unlock-form" novalidate>
+        <fieldset class="field-group">
+          <legend>What do you want to unlock?</legend>
+          <div class="segmented">
+            <label><input type="radio" name="unlock-input" value="files" checked><span>Files</span></label>
+            <label><input type="radio" name="unlock-input" value="text"><span>A message</span></label>
+          </div>
+          <div data-show="unlock-input=files">
+            <label class="dropzone" id="unlock-drop">
+              <input type="file" id="unlock-files" multiple>
+              <strong>Drop locked files here, or click to choose</strong>
+              <span>Usually ending in .age</span>
+            </label>
+            <ul class="file-list" id="unlock-file-list" aria-live="polite"></ul>
+          </div>
+          <div data-show="unlock-input=text" hidden>
+            <label class="field"><span>Locked message</span>
+              <textarea id="unlock-text" class="mono" rows="7" spellcheck="false" autocomplete="off" placeholder="-----BEGIN AGE ENCRYPTED FILE-----"></textarea>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="field-group" id="unlock-needs">
+          <legend>Unlock with</legend>
+          <p class="hint" id="unlock-detect">Add a locked file or message and Postlock will tell you what’s needed.</p>
+          <div id="unlock-pw-wrap" hidden>
+            <label class="field"><span>Password</span>
+              <input type="password" id="unlock-pw" autocomplete="current-password" spellcheck="false">
+            </label>
+          </div>
+          <div id="unlock-key-wrap" hidden>
+            <label class="field"><span>Your private key</span>
+              <textarea id="unlock-key" class="mono" rows="3" spellcheck="false" autocomplete="off" placeholder="AGE-SECRET-KEY-PQ-1…  or load your key file below"></textarea>
+            </label>
+            <div class="row">
+              <label class="btn btn-quiet btn-small">Load key file<input type="file" id="unlock-key-file" class="visually-hidden"></label>
+              <span class="hint" id="unlock-key-file-name"></span>
+            </div>
+            <label class="field" id="unlock-keypass-wrap" hidden><span>Key file passphrase</span>
+              <input type="password" id="unlock-keypass" autocomplete="current-password" spellcheck="false">
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="actions">
+          <button type="submit" class="btn btn-primary" id="unlock-go">Unlock</button>
+        </div>
+        <p class="status" id="unlock-status" role="status" aria-live="polite"></p>
+        <div class="output" id="unlock-output"></div>
+      </form>
+    </section>
+
+    <!-- KEYS -->
+    <section class="panel" role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden>
+      <div class="keys-grid">
+        <section aria-labelledby="newkey-title">
+          <h2 id="newkey-title">Create a post-quantum key pair</h2>
+          <p>Your public key lets people lock files that only you can open. Your private key file, protected by a passphrase, opens them. It works in the desktop app and with the age tool too.</p>
+          <form id="newkey-form" novalidate>
+            <label class="field"><span>Passphrase for the key file</span>
+              <input type="password" id="newkey-pw" autocomplete="new-password" spellcheck="false">
+            </label>
+            <label class="field"><span>Type it again</span>
+              <input type="password" id="newkey-pw2" autocomplete="new-password" spellcheck="false">
+            </label>
+            <button type="submit" class="btn btn-primary" id="newkey-go">Create key pair</button>
+            <p class="status" id="newkey-status" role="status" aria-live="polite"></p>
+            <div class="output" id="newkey-output"></div>
+          </form>
+        </section>
+        <section aria-labelledby="findpub-title">
+          <h2 id="findpub-title">Show the public key of a key file</h2>
+          <p>Lost your public key? Load your key file to see it again. The private key never leaves this tab.</p>
+          <form id="findpub-form" novalidate>
+            <div class="row">
+              <label class="btn btn-quiet btn-small">Choose key file<input type="file" id="findpub-file" class="visually-hidden"></label>
+              <span class="hint" id="findpub-name"></span>
+            </div>
+            <label class="field" id="findpub-pw-wrap" hidden><span>Key file passphrase</span>
+              <input type="password" id="findpub-pw" autocomplete="current-password" spellcheck="false">
+            </label>
+            <button type="submit" class="btn btn-quiet" id="findpub-go">Show public key</button>
+            <p class="status" id="findpub-status" role="status" aria-live="polite"></p>
+            <div class="output" id="findpub-output"></div>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <div class="app-notes">
+      <div>
+        <h2>Nothing is uploaded</h2>
+        <p>This page’s Content Security Policy forbids it from opening any network connection, so even a bug couldn’t send your data anywhere. You can check it in your browser’s developer tools.</p>
+      </div>
+      <div>
+        <h2>Works offline</h2>
+        <p>Once the page has loaded you can disconnect from the internet and keep using it.</p>
+      </div>
+      <div>
+        <h2>For your most important files</h2>
+        <p>Use the <a href="./#download">desktop app</a>. It verifies every locked file, handles any size, and doesn’t depend on a website.</p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div>
+        <p><strong>Postlock</strong> is free software under the MIT license.</p>
+        <p>Encryption by <a href="https://age-encryption.org">age</a> (typage) and the noble cryptography libraries.</p>
+      </div>
+      <nav aria-label="Footer">
+        <a href="./">Home</a>
+        <a href="https://github.com/YOUR_GITHUB/postlock">Source code</a>
+        <a href="vendor/LICENSES.txt">Third-party licenses</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

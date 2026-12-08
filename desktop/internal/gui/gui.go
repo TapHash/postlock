@@ -1,0 +1,742 @@
+// Package gui is Postlock's point-and-click interface: native dialogs (via
+// github.com/ncruces/zenity: Win32 on Windows, AppleScript on macOS, zenity or
+// kdialog on Linux) around the same core used by the command line.
+package gui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"filippo.io/age"
+	"github.com/ncruces/zenity"
+
+	"postlock/internal/core"
+	"postlock/internal/integrate"
+	"postlock/internal/version"
+)
+
+var title = zenity.Title("Postlock")
+
+const (
+	menuLockFiles  = "Lock files…"
+	menuLockFolder = "Lock a folder…"
+	menuUnlock     = "Unlock files…"
+	menuKey        = "My post-quantum key…"
+	menuInstall    = "Add Postlock to the right-click menu"
+	menuUninstall  = "Remove Postlock from the right-click menu"
+	menuAbout      = "About Postlock"
+)
+
+// Run starts the dialogs. args may be nil (main menu), "gui-lock PATH…",
+// "gui-unlock PATH…", or bare paths (files dropped on the app icon).
+func Run(args []string) int {
+	if !zenity.IsAvailable() {
+		fmt.Fprintln(os.Stderr, "Postlock's dialogs need the zenity package on Linux (sudo apt install zenity).")
+		fmt.Fprintln(os.Stderr, "The command line works without it: postlock help")
+		return 1
+	}
+	if len(args) > 0 && args[0] == "gui" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		mainMenu()
+		return 0
+	}
+	switch args[0] {
+	case "gui-lock":
+		lockFlow(args[1:])
+		return 0
+	case "gui-unlock":
+		unlockFlow(args[1:])
+		return 0
+	}
+	// Files dropped onto the app icon arrive as bare paths.
+	allLocked, allExist := true, true
+	for _, a := range args {
+		if _, err := os.Stat(a); err != nil {
+			allExist = false
+		}
+		if !strings.HasSuffix(strings.ToLower(a), core.Ext) {
+			allLocked = false
+		}
+	}
+	if allExist {
+		if allLocked {
+			unlockFlow(args)
+		} else {
+			lockFlow(args)
+		}
+		return 0
+	}
+	zenity.Info("This is the Postlock app. For the command line, use postlock-cli.exe (Windows) or run postlock in a terminal.", title)
+	return 2
+}
+
+func mainMenu() {
+	firstRun()
+	for {
+		items := []string{menuLockFiles, menuLockFolder, menuUnlock, menuKey}
+		if integrate.Supported() {
+			if integrate.Installed() {
+				items = append(items, menuUninstall)
+			} else {
+				items = append(items, menuInstall)
+			}
+		}
+		items = append(items, menuAbout)
+		choice, err := zenity.List("What would you like to do?", items, title,
+			zenity.OKLabel("Open"), zenity.CancelLabel("Quit"), zenity.Height(380), zenity.DisallowEmpty())
+		if err != nil {
+			return
+		}
+		switch choice {
+		case menuLockFiles:
+			files, err := zenity.SelectFileMultiple(title)
+			if err == nil && len(files) > 0 {
+				lockFlow(files)
+			}
+		case menuLockFolder:
+			dir, err := zenity.SelectFile(title, zenity.Directory())
+			if err == nil && dir != "" {
+				lockFlow([]string{dir})
+			}
+		case menuUnlock:
+			files, err := zenity.SelectFileMultiple(title,
+				zenity.FileFilters{{Name: "Locked files", Patterns: []string{"*.age"}, CaseFold: true}})
+			if err == nil && len(files) > 0 {
+				unlockFlow(files)
+			}
+		case menuKey:
+			keyMenu()
+		case menuInstall:
+			if err := integrate.Install(); err != nil {
+				showErr(err)
+			} else {
+				info(integrate.InstalledMessage())
+			}
+		case menuUninstall:
+			if err := integrate.Uninstall(); err != nil {
+				showErr(err)
+			} else {
+				info("Removed Postlock from the right-click menu.")
+			}
+		case menuAbout:
+			about()
+		}
+	}
+}
+
+// firstRun offers right-click integration once.
+func firstRun() {
+	ks, err := core.DefaultKeyStore()
+	if err != nil || !integrate.Supported() || integrate.Installed() {
+		return
+	}
+	marker := filepath.Join(ks.Dir, ".welcomed")
+	if _, err := os.Stat(marker); err == nil {
+		return
+	}
+	os.MkdirAll(ks.Dir, 0o700)
+	os.WriteFile(marker, nil, 0o600)
+	err = zenity.Question("Welcome to Postlock.\n\nAdd \"Lock with Postlock\" and \"Unlock with Postlock\" to your right-click menu? You can change this later from the main menu.",
+		title, zenity.OKLabel("Add to menu"), zenity.CancelLabel("Not now"))
+	if err == nil {
+		if err := integrate.Install(); err != nil {
+			showErr(err)
+		} else {
+			info(integrate.InstalledMessage())
+		}
+	}
+}
+
+func about() {
+	info(version.String() + "\n\n" +
+		"Post-quantum encryption for your files. Passwords use scrypt with " +
+		"ChaCha20-Poly1305; keys use hybrid ML-KEM-768 + X25519 (X-Wing). " +
+		"Files are standard age files and also open with the age tool.\n\n" +
+		"Website: " + version.Website + "\n" +
+		"Free and open source: " + version.Repo)
+}
+
+func info(msg string)   { zenity.Info(msg, title, zenity.InfoIcon) }
+func warn(msg string)   { zenity.Warning(msg, title) }
+func showErr(err error) { zenity.Error(err.Error(), title) }
+
+// ---- locking --------------------------------------------------------------
+
+func lockFlow(paths []string) {
+	var targets []string
+	var skipped []string
+	for _, p := range paths {
+		if strings.HasSuffix(strings.ToLower(p), core.Ext) {
+			skipped = append(skipped, filepath.Base(p)+" (already locked)")
+			continue
+		}
+		targets = append(targets, p)
+	}
+	if len(targets) == 0 {
+		if len(skipped) > 0 {
+			info("Those files are already locked. Use \"Unlock\" to open them.")
+		}
+		return
+	}
+
+	recipients, how, ok := chooseRecipients(describe(targets))
+	if !ok {
+		return
+	}
+
+	err := zenity.Question(
+		"Remove the unlocked originals after locking?\n\n"+
+			"Postlock only deletes an original after checking that its locked copy opens correctly, "+
+			"and only if it didn't change in the meantime.\n\n"+
+			"Note: deleted files can sometimes be recovered from a disk with special tools. "+
+			"For full protection also turn on disk encryption (BitLocker, FileVault, LUKS).",
+		title, zenity.OKLabel("Keep originals"), zenity.ExtraButton("Remove originals"), zenity.CancelLabel("Cancel"))
+	remove := false
+	switch {
+	case errors.Is(err, zenity.ErrExtraButton):
+		remove = true
+	case err != nil:
+		return
+	}
+
+	ks, _ := core.DefaultKeyStore()
+	opts := core.LockOptions{RemoveOriginal: remove, AutoRename: true, Protected: []string{ks.Dir}}
+	results, failures := runBatch("Locking", targets, func(p string, progress func(int64, int64)) (core.Result, error) {
+		o := opts
+		o.Progress = progress
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+			return core.LockFolder(p, recipients, o)
+		}
+		return core.LockFile(p, recipients, o)
+	})
+	summarize("Locked", how, results, failures, skipped)
+}
+
+func describe(paths []string) string {
+	if len(paths) == 1 {
+		return filepath.Base(paths[0])
+	}
+	return fmt.Sprintf("%d items", len(paths))
+}
+
+const (
+	optPassword = "With a password"
+	optMyKey    = "With my post-quantum key"
+	optTheirKey = "For someone else (their public key)"
+)
+
+// chooseRecipients asks how to lock. It returns the recipients and a short
+// description of the method for the summary.
+func chooseRecipients(what string) ([]age.Recipient, string, bool) {
+	ks, err := core.DefaultKeyStore()
+	if err != nil {
+		showErr(err)
+		return nil, "", false
+	}
+	myKey := optMyKey
+	if !ks.Exists() {
+		myKey += " (create one)"
+	}
+	choice, err := zenity.List(
+		"How should "+what+" be locked?\n\n"+
+			"• Password: anyone with the password can unlock. Quantum-resistant (symmetric encryption).\n"+
+			"• My key: only you, with your key file and its passphrase. Hybrid ML-KEM-768 + X25519.\n"+
+			"• Someone else: only the owner of that public key can unlock.",
+		[]string{optPassword, myKey, optTheirKey}, title,
+		zenity.OKLabel("Continue"), zenity.Height(360), zenity.Width(560), zenity.DisallowEmpty())
+	if err != nil {
+		return nil, "", false
+	}
+	switch choice {
+	case optPassword:
+		pass, ok := askNewPassword("Choose a password to lock " + what + ".")
+		if !ok {
+			return nil, "", false
+		}
+		r, err := core.PasswordRecipient(pass)
+		if err != nil {
+			showErr(err)
+			return nil, "", false
+		}
+		return []age.Recipient{r}, "with your password", true
+	case optTheirKey:
+		for {
+			s, err := zenity.Entry("Paste their Postlock public key (it starts with age1pq1…):", title, zenity.Width(560))
+			if err != nil {
+				return nil, "", false
+			}
+			r, err := core.ParsePublicKey(s)
+			if err != nil {
+				showErr(err)
+				continue
+			}
+			return []age.Recipient{r}, "for " + shortKey(r.String()), true
+		}
+	default: // my key
+		if !ks.Exists() {
+			if !createKeyFlow(ks) {
+				return nil, "", false
+			}
+		}
+		pub, err := ks.PublicKey()
+		if err != nil {
+			showErr(err)
+			return nil, "", false
+		}
+		return []age.Recipient{pub}, "with your post-quantum key", true
+	}
+}
+
+func shortKey(k string) string {
+	if len(k) > 20 {
+		return k[:12] + "…" + k[len(k)-6:]
+	}
+	return k
+}
+
+// askNewPassword asks for a new password twice, or generates one.
+func askNewPassword(prompt string) (string, bool) {
+	for {
+		p, err := zenity.Entry(prompt+"\n\nUse at least 12 characters. A few random words work well.",
+			title, zenity.HideText(), zenity.ExtraButton("Generate one for me"))
+		if errors.Is(err, zenity.ErrExtraButton) {
+			gen := core.GeneratePassword()
+			_, err := zenity.Entry("Your new password is below. Copy it into your password manager or write it down now.\n\n"+
+				"Postlock can't recover it: without it, the locked files are gone for good.",
+				title, zenity.EntryText(gen), zenity.OKLabel("I saved it"), zenity.Width(520))
+			if err != nil {
+				continue
+			}
+			return gen, true
+		}
+		if err != nil {
+			return "", false
+		}
+		if err := core.CheckPassword(p); err != nil {
+			warn(err.Error())
+			continue
+		}
+		again, err := zenity.Entry("Type the password again to confirm.", title, zenity.HideText())
+		if err != nil {
+			return "", false
+		}
+		if again != p {
+			warn("The passwords don't match. Please try again.")
+			continue
+		}
+		return p, true
+	}
+}
+
+// ---- unlocking ------------------------------------------------------------
+
+func unlockFlow(paths []string) {
+	plan := core.PlanUnlock(paths)
+	var skipped []string
+	for p, e := range plan.Bad {
+		skipped = append(skipped, filepath.Base(p)+": "+e.Error())
+	}
+	var ids []age.Identity
+
+	if len(plan.PQKey) > 0 {
+		id, ok := unlockMyKey(len(plan.PQKey))
+		if !ok {
+			return
+		}
+		if id != nil {
+			ids = append(ids, id)
+		}
+	}
+	var passID age.Identity
+	if len(plan.Password) > 0 {
+		p, err := zenity.Entry(fmt.Sprintf("Enter the password for %s.", describe(plan.Password)), title, zenity.HideText())
+		if err != nil {
+			return
+		}
+		passID, _ = core.PasswordIdentity(p)
+	}
+
+	todo := append(append([]string{}, plan.Password...), plan.PQKey...)
+	if len(todo) == 0 {
+		if len(skipped) > 0 {
+			summarize("Unlocked", "", nil, nil, skipped)
+		}
+		return
+	}
+	opts := core.UnlockOptions{Extract: true, AutoRename: true}
+	var results []core.Result
+	var failures []failure
+	for len(todo) > 0 {
+		all := append([]age.Identity{}, ids...)
+		if passID != nil {
+			all = append(all, passID)
+		}
+		res, fails := runBatch("Unlocking", todo, func(p string, progress func(int64, int64)) (core.Result, error) {
+			o := opts
+			o.Progress = progress
+			return core.Unlock(p, all, o)
+		})
+		results = append(results, res...)
+		todo = nil
+		// Files that rejected the password get another chance.
+		var pwWrong []string
+		for _, f := range fails {
+			if errors.Is(f.err, core.ErrWrongSecret) && slices.Contains(plan.Password, f.path) {
+				pwWrong = append(pwWrong, f.path)
+			} else {
+				failures = append(failures, f)
+			}
+		}
+		if len(pwWrong) == 0 {
+			break
+		}
+		p, err := zenity.Entry(fmt.Sprintf("That password didn't open %s. Try another password?", describe(pwWrong)),
+			title, zenity.HideText(), zenity.OKLabel("Try again"))
+		if err != nil {
+			for _, w := range pwWrong {
+				failures = append(failures, failure{w, errors.New("wrong password")})
+			}
+			break
+		}
+		passID, _ = core.PasswordIdentity(p)
+		todo = pwWrong
+	}
+	summarize("Unlocked", "", results, failures, skipped)
+}
+
+// unlockMyKey asks for the key passphrase. If the user has no key here, it
+// offers to open a key file instead. A nil identity with ok=true means
+// "continue without a key" (key files will then fail with a clear error).
+func unlockMyKey(n int) (*age.HybridIdentity, bool) {
+	ks, err := core.DefaultKeyStore()
+	if err != nil {
+		showErr(err)
+		return nil, false
+	}
+	if !ks.Exists() {
+		err := zenity.Question(fmt.Sprintf("%d file(s) were locked to a post-quantum key, and there's no Postlock key on this computer.\n\nOpen your key file (for example a backup, or one made with the web app)?", n),
+			title, zenity.OKLabel("Open key file…"), zenity.CancelLabel("Skip those files"))
+		if err != nil {
+			return nil, true
+		}
+		path, err := zenity.SelectFile(title)
+		if err != nil {
+			return nil, true
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			showErr(err)
+			return nil, true
+		}
+		for {
+			pass := ""
+			if core.IdentityFileIsSealed(data) {
+				if pass, err = zenity.Entry("Enter the passphrase for "+filepath.Base(path)+".", title, zenity.HideText()); err != nil {
+					return nil, true
+				}
+			}
+			id, err := core.LoadIdentity(data, pass)
+			if err != nil {
+				showErr(err)
+				if pass == "" {
+					return nil, true
+				}
+				continue
+			}
+			if zenity.Question("Use this key on this computer from now on? Its passphrase stays the same.",
+				title, zenity.OKLabel("Yes, keep it"), zenity.CancelLabel("Just this once")) == nil && pass != "" {
+				if err := ks.Import(id, pass); err != nil {
+					showErr(err)
+				}
+			}
+			return id, true
+		}
+	}
+	for {
+		pass, err := zenity.Entry("Enter your key passphrase to unlock "+fmt.Sprintf("%d file(s)", n)+".", title, zenity.HideText())
+		if err != nil {
+			return nil, false
+		}
+		id, err := ks.Unlock(pass)
+		if err != nil {
+			showErr(err)
+			continue
+		}
+		return id, true
+	}
+}
+
+// ---- key management -------------------------------------------------------
+
+func keyMenu() {
+	ks, err := core.DefaultKeyStore()
+	if err != nil {
+		showErr(err)
+		return
+	}
+	if !ks.Exists() {
+		err := zenity.Question("You don't have a post-quantum key yet.\n\n"+
+			"A key lets you lock files without typing a password each time, and lets other people lock files that only you can open. "+
+			"It uses hybrid ML-KEM-768 + X25519 encryption.",
+			title, zenity.OKLabel("Create my key"), zenity.ExtraButton("Use an existing key file…"), zenity.CancelLabel("Back"))
+		switch {
+		case err == nil:
+			createKeyFlow(ks)
+		case errors.Is(err, zenity.ErrExtraButton):
+			importKeyFlow(ks)
+		}
+		return
+	}
+	const (
+		show   = "Show my public key (to share)"
+		backup = "Back up my key file…"
+		where  = "Where is my key stored?"
+	)
+	for {
+		choice, err := zenity.List("Your post-quantum key", []string{show, backup, where}, title,
+			zenity.OKLabel("Open"), zenity.CancelLabel("Back"), zenity.DisallowEmpty())
+		if err != nil {
+			return
+		}
+		switch choice {
+		case show:
+			pub, err := ks.PublicKey()
+			if err != nil {
+				showErr(err)
+				continue
+			}
+			zenity.Entry("Your public key. Share it so people can lock files that only you can open. It's safe to share.",
+				title, zenity.EntryText(pub.String()), zenity.Width(640))
+		case backup:
+			backupFlow(ks)
+		case where:
+			info("Your key is stored in:\n" + ks.Dir + "\n\nidentity.age is your private key, protected by your key passphrase. public-key.txt is your public key.\n\nKeep a backup somewhere else (USB stick, password manager). If you lose the key or its passphrase, files locked to it can't be recovered.")
+		}
+	}
+}
+
+func createKeyFlow(ks core.KeyStore) bool {
+	pass, ok := askNewPassword("Choose a passphrase to protect your new key.\nYou'll type it whenever you unlock files.")
+	if !ok {
+		return false
+	}
+	var pub *age.HybridRecipient
+	var err error
+	done := make(chan struct{})
+	go func() { pub, err = ks.Create(pass); close(done) }()
+	waitWithPulse("Creating your post-quantum key…", done)
+	if err != nil {
+		showErr(err)
+		return false
+	}
+	zenity.Entry("Your post-quantum key is ready.\n\nThis is your public key; share it freely so people can lock files only you can open:",
+		title, zenity.EntryText(pub.String()), zenity.Width(640), zenity.OKLabel("Next"))
+	err = zenity.Question("Back up your key now?\n\nIf this computer breaks or you lose the key, files locked to it can't be recovered by anyone, including us. "+
+		"The backup is protected by your key passphrase.",
+		title, zenity.OKLabel("Back up now"), zenity.CancelLabel("Later"))
+	if err == nil {
+		backupFlow(ks)
+	}
+	return true
+}
+
+func importKeyFlow(ks core.KeyStore) {
+	path, err := zenity.SelectFile(title)
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		showErr(err)
+		return
+	}
+	pass := ""
+	if core.IdentityFileIsSealed(data) {
+		if pass, err = zenity.Entry("Enter the passphrase for "+filepath.Base(path)+".", title, zenity.HideText()); err != nil {
+			return
+		}
+	}
+	id, err := core.LoadIdentity(data, pass)
+	if err != nil {
+		showErr(err)
+		return
+	}
+	if core.CheckPassword(pass) != nil {
+		var ok bool
+		if pass, ok = askNewPassword("Choose a passphrase to protect this key on this computer."); !ok {
+			return
+		}
+	}
+	if err := ks.Import(id, pass); err != nil {
+		showErr(err)
+		return
+	}
+	info("Key imported. Your public key is " + shortKey(id.Recipient().String()) + ".")
+}
+
+func backupFlow(ks core.KeyStore) {
+	home, _ := os.UserHomeDir()
+	dst, err := zenity.SelectFileSave(title, zenity.Filename(filepath.Join(home, "postlock-key-backup.age")), zenity.ConfirmOverwrite())
+	if err != nil {
+		return
+	}
+	if err := ks.Backup(dst); err != nil {
+		if errors.Is(err, core.ErrExists) {
+			showErr(errors.New("a file with that name already exists; choose another name"))
+			return
+		}
+		showErr(err)
+		return
+	}
+	info("Saved your key backup to:\n" + dst + "\n\nStore it somewhere safe, away from this computer. It still needs your key passphrase.")
+}
+
+// ---- progress -------------------------------------------------------------
+
+type op func(path string, progress func(done, total int64)) (core.Result, error)
+
+// failure is an item that couldn't be processed.
+type failure struct {
+	path string
+	err  error
+}
+
+func (f failure) String() string { return filepath.Base(f.path) + ": " + f.err.Error() }
+
+// runBatch processes paths one at a time behind a progress dialog. Closing
+// the dialog stops after the current item (which always finishes or is
+// cleanly rolled back).
+func runBatch(verb string, paths []string, fn op) ([]core.Result, []failure) {
+	dlg, err := zenity.Progress(title, zenity.MaxValue(1000), zenity.CancelLabel("Stop"))
+	if err != nil {
+		dlg = nil
+	}
+	var mu sync.Mutex
+	var results []core.Result
+	var failures []failure
+	done := make(chan struct{})
+	var stoppedAt []string
+
+	go func() {
+		defer close(done)
+		for i, p := range paths {
+			if dlg != nil {
+				select {
+				case <-dlg.Done():
+					mu.Lock()
+					stoppedAt = paths[i:]
+					mu.Unlock()
+					return
+				default:
+				}
+				dlg.Text(fmt.Sprintf("%s %d of %d: %s", verb, i+1, len(paths), filepath.Base(p)))
+			}
+			last := time.Time{}
+			progress := func(d, t int64) {
+				if dlg == nil || t <= 0 || time.Since(last) < 100*time.Millisecond {
+					return
+				}
+				last = time.Now()
+				dlg.Value(int((float64(i) + float64(d)/float64(t)) / float64(len(paths)) * 1000))
+			}
+			res, err := fn(p, progress)
+			mu.Lock()
+			if err != nil {
+				failures = append(failures, failure{p, err})
+			} else {
+				results = append(results, res)
+			}
+			mu.Unlock()
+		}
+	}()
+	<-done
+	if dlg != nil {
+		dlg.Complete()
+		dlg.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range stoppedAt {
+		failures = append(failures, failure{p, errors.New("not processed (stopped)")})
+	}
+	return results, failures
+}
+
+func waitWithPulse(text string, done <-chan struct{}) {
+	dlg, err := zenity.Progress(title, zenity.Pulsate(), zenity.NoCancel())
+	if err == nil {
+		dlg.Text(text)
+	}
+	<-done
+	if err == nil {
+		dlg.Complete()
+		dlg.Close()
+	}
+}
+
+func summarize(verb, how string, results []core.Result, failures []failure, skipped []string) {
+	var b strings.Builder
+	if len(results) > 0 {
+		fmt.Fprintf(&b, "%s %d item(s)", verb, len(results))
+		if how != "" {
+			b.WriteString(" " + how)
+		}
+		b.WriteString(".\n\n")
+		for i, r := range results {
+			if i == 8 {
+				fmt.Fprintf(&b, "…and %d more\n", len(results)-8)
+				break
+			}
+			line := fmt.Sprintf("• %s → %s", filepath.Base(r.Src), filepath.Base(r.Dst))
+			if r.Removed {
+				line += " (original removed)"
+			}
+			if r.Note != "" {
+				line += " — " + r.Note
+			}
+			if len(r.Skipped) > 0 {
+				line += fmt.Sprintf(" — %d link(s)/special file(s) left out", len(r.Skipped))
+			}
+			b.WriteString(line + "\n")
+		}
+	}
+	if len(failures) > 0 {
+		fmt.Fprintf(&b, "\nProblems (%d):\n", len(failures))
+		for i, f := range failures {
+			if i == 8 {
+				fmt.Fprintf(&b, "…and %d more\n", len(failures)-8)
+				break
+			}
+			b.WriteString("• " + f.String() + "\n")
+		}
+	}
+	if len(skipped) > 0 {
+		b.WriteString("\nSkipped:\n")
+		for i, s := range skipped {
+			if i == 8 {
+				fmt.Fprintf(&b, "…and %d more\n", len(skipped)-8)
+				break
+			}
+			b.WriteString("• " + s + "\n")
+		}
+	}
+	msg := strings.TrimSpace(b.String())
+	if msg == "" {
+		return
+	}
+	if len(failures) > 0 && len(results) == 0 {
+		zenity.Error(msg, title)
+	} else if len(failures) > 0 {
+		warn(msg)
+	} else {
+		info(msg)
+	}
+}

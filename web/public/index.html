@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Postlock: post-quantum encryption for your files</title>
+  <meta name="description" content="Lock files, folders and messages with post-quantum encryption (ML-KEM-768 + X25519). Free, open source, and it all happens on your device.">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1d2bd8">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/landing.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <div class="hero">
+    <canvas id="lattice" aria-hidden="true"></canvas>
+    <header class="site-header on-ultra">
+      <div class="wrap">
+        <a class="brand" href="./" aria-label="Postlock home">
+          <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#fff"/><path d="M176 232v-52a80 80 0 0 1 160 0v52" fill="none" stroke="#1d2bd8" stroke-width="36" stroke-linecap="round"/><rect x="120" y="224" width="272" height="200" rx="40" fill="#1d2bd8"/><g fill="#fff"><circle cx="190" cy="282" r="15"/><circle cx="256" cy="270" r="15"/><circle cx="322" cy="258" r="15"/><circle cx="198" cy="346" r="15"/><circle cx="264" cy="334" r="15"/><circle cx="330" cy="322" r="15"/></g><circle cx="232" cy="378" r="15" fill="#ffb020"/></svg>
+          Postlock
+        </a>
+        <nav class="site-nav" aria-label="Main">
+          <a class="nav-hide" href="#how">How it works</a>
+          <a class="nav-hide" href="#security">Security</a>
+          <a class="nav-hide" href="#download">Download</a>
+          <a class="nav-cta" href="app.html">Open the web app</a>
+        </nav>
+      </div>
+    </header>
+
+    <div class="wrap hero-body">
+      <h1>Keep today’s secrets safe from tomorrow’s computers.</h1>
+      <p class="lede">Postlock locks your files, folders and messages with post-quantum encryption. It’s free and open source, and everything happens on your own device. Nothing is ever uploaded.</p>
+      <div class="hero-actions">
+        <a class="btn btn-light" href="app.html">Open the web app</a>
+        <a class="btn btn-outline-light" href="#download">Download the desktop app</a>
+      </div>
+      <p class="hero-note">Locked files use the open age format with hybrid ML-KEM-768 and X25519 keys, so they’ll always open with other tools too.</p>
+    </div>
+  </div>
+
+  <main id="main">
+
+    <section class="section section-white" id="why" aria-labelledby="why-title">
+      <div class="wrap split">
+        <div class="prose">
+          <h2 id="why-title">Your files can be copied today and opened years from now.</h2>
+          <p>Most encryption in use today, like RSA and elliptic-curve keys, rests on math that a large quantum computer could solve. No one has built one yet, but nobody needs one to start the attack: encrypted files copied now can simply be kept until then.</p>
+          <p>That’s why NIST published ML-KEM, a post-quantum standard (FIPS 203), in 2024. Postlock puts it to work for ordinary files, so what you lock today stays locked.</p>
+        </div>
+        <ol class="timeline" aria-label="How a store-now, decrypt-later attack unfolds">
+          <li>
+            <span class="when">Today</span>
+            <p>Someone copies your encrypted backup, a lost USB stick, or an email attachment.</p>
+          </li>
+          <li>
+            <span class="when">The years in between</span>
+            <p>The copy sits on a hard drive, waiting. Nothing about it changes.</p>
+          </li>
+          <li>
+            <span class="when">The day quantum computers arrive</span>
+            <p>Files sealed with classic keys can be opened. Files sealed with post-quantum keys can’t.</p>
+          </li>
+          <li class="is-safe">
+            <span class="when">With Postlock</span>
+            <p>Your files were locked with keys built to survive that day, plus a classic key as a second layer.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">What happens when you lock a file</h2>
+        <p class="lead">Postlock doesn’t invent cryptography. It follows the age file format and uses its reference implementations, then adds careful file handling on top.</p>
+        <ol class="steps">
+          <li>
+            <h3>Every file gets its own key</h3>
+            <p>A fresh random 128-bit file key is drawn from your system’s secure random generator. No two files share one.</p>
+          </li>
+          <li>
+            <h3>That key gets sealed</h3>
+            <p>With a password, scrypt turns it into a key that takes about 256 MB of memory and a second of work to test each guess. With your key, the file key is sealed with X-Wing: ML-KEM-768 and X25519 combined, so both would have to be broken.</p>
+          </li>
+          <li>
+            <h3>Your data is encrypted in chunks</h3>
+            <p>The contents are split into 64 KiB chunks and each one is encrypted and authenticated with ChaCha20-Poly1305. Changing, cutting or reordering anything makes unlocking fail.</p>
+          </li>
+          <li>
+            <h3>Then it’s checked</h3>
+            <p>The desktop app reads the locked file back, decrypts it and compares it with the original before it reports success. Originals are only removed if you ask, and only after that check.</p>
+          </li>
+        </ol>
+
+        <figure class="anatomy">
+          <div class="anatomy-file">
+<pre><span class="k">age-encryption.org/v1</span>
+<span class="k">-&gt; mlkem768x25519</span> 9Q3t0rV1nB6m8YbP2kZ4sLwQh5cR7xJ0aT3uN1vG8eFfD2iK…
+<span class="hl">pN4kXb2W8sJm0QaC5vL7tRz1yH3gE6uD9oF2iK4nB8w</span>
+<span class="k">---</span> Yq7mT2nV8kR4xS1bP6wL0cJ9hF3gD5uA2eZ7iN4oK1M</pre>
+            <div class="chunks" aria-hidden="true">
+              <span class="nonce">nonce</span>
+              <span>chunk 1 (64 KiB)</span>
+              <span>chunk 2 (64 KiB)</span>
+              <span>chunk 3 (64 KiB)</span>
+              <span class="last">last chunk</span>
+            </div>
+          </div>
+          <figcaption>
+            <dl>
+              <div><dt>Header</dt><dd>Says this is an age file. Readable, but reveals nothing about the contents.</dd></div>
+              <div><dt>Recipient line</dt><dd>The post-quantum key exchange, plus the file key sealed with its result (highlighted).</dd></div>
+              <div><dt>Header MAC</dt><dd>Proves the header wasn’t altered.</dd></div>
+              <div><dt>Payload</dt><dd>A random nonce, then your data in authenticated 64 KiB chunks.</dd></div>
+            </dl>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-white" id="ways" aria-labelledby="ways-title">
+      <div class="wrap">
+        <h2 id="ways-title">Two ways to lock</h2>
+        <p class="lead">Both are post-quantum. Pick by who needs to open the file.</p>
+        <table class="compare">
+          <thead>
+            <tr><th scope="col"><span class="visually-hidden">Question</span></th><th scope="col">With a password</th><th scope="col">With a post-quantum key</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Who can unlock</th><td data-label="Password">Anyone who knows the password</td><td data-label="Key">Only the owner of the key (you, or the person whose public key you used)</td></tr>
+            <tr><th scope="row">Best for</th><td data-label="Password">Quick sharing, when you can pass on the password another way</td><td data-label="Key">Your own files, and receiving files from others</td></tr>
+            <tr><th scope="row">What protects it</th><td data-label="Password">scrypt and ChaCha20-Poly1305. Symmetric encryption like this isn’t broken by known quantum algorithms.</td><td data-label="Key">X-Wing (ML-KEM-768 + X25519), then ChaCha20-Poly1305</td></tr>
+            <tr><th scope="row">To unlock you need</th><td data-label="Password">The password</td><td data-label="Key">Your key file and its passphrase</td></tr>
+            <tr><th scope="row">If it’s lost</th><td data-label="Password">The file can’t be recovered</td><td data-label="Key">Restore your key backup. Without one, the file can’t be recovered</td></tr>
+          </tbody>
+        </table>
+        <p class="hint">A password is only as strong as it is long and unpredictable. Postlock asks for at least 12 characters and can generate a strong one for you.</p>
+      </div>
+    </section>
+
+    <section class="section" id="apps" aria-labelledby="apps-title">
+      <div class="wrap">
+        <h2 id="apps-title">Use it in your browser, or install it</h2>
+        <div class="apps">
+          <div>
+            <h3>Web app</h3>
+            <p>Nothing to install. Good for quick jobs on any computer.</p>
+            <ul>
+              <li>Lock and unlock text and files right in the tab</li>
+              <li>Create a post-quantum key pair</li>
+              <li>The page’s security policy blocks it from sending data anywhere</li>
+              <li>Best for files up to a few hundred megabytes</li>
+            </ul>
+            <a class="btn btn-primary" href="app.html">Open the web app</a>
+          </div>
+          <div>
+            <h3>Desktop app</h3>
+            <p>For your important files. Works offline on Windows, macOS and Linux.</p>
+            <ul>
+              <li>Right-click any file or folder to lock it (Windows and Linux)</li>
+              <li>Locks whole folders, hiding file names inside</li>
+              <li>Verifies every locked file and can safely remove the originals</li>
+              <li>No size limits, and no website to trust on each visit</li>
+            </ul>
+            <a class="btn btn-quiet" href="#download">Download</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-white" id="security" aria-labelledby="security-title">
+      <div class="wrap">
+        <h2 id="security-title">What Postlock protects, and what it can’t</h2>
+        <p class="lead">Honest limits are part of good security. Here’s exactly where Postlock helps.</p>
+        <div class="ledger">
+          <div>
+            <h3>It protects you from</h3>
+            <ul class="yes">
+              <li><strong>Anyone who gets a copy of your locked files</strong><span>A stolen laptop or USB stick, a cloud breach, a leaked backup, now or with a future quantum computer.</span></li>
+              <li><strong>Tampering</strong><span>Any change to a locked file makes unlocking fail instead of giving you altered data.</span></li>
+              <li><strong>Our own website</strong><span>Your files, text, passwords and keys never reach our server. The web app works offline once loaded.</span></li>
+              <li><strong>Lock-in</strong><span>Locked files are standard age files. The official age tool opens them, even if Postlock disappears.</span></li>
+            </ul>
+          </div>
+          <div>
+            <h3>It can’t protect you from</h3>
+            <ul class="no">
+              <li><strong>A compromised computer</strong><span>Malware, or someone using your unlocked device, can see files while they’re open.</span></li>
+              <li><strong>Weak or reused passwords</strong><span>Use a long, unique password, or let Postlock generate one.</span></li>
+              <li><strong>Losing your password or key</strong><span>There is no backdoor and no recovery. Keep a backup of your key file somewhere safe.</span></li>
+              <li><strong>Names and sizes of single files</strong><span>A locked file keeps its name and roughly its size. Lock a folder to hide both.</span></li>
+              <li><strong>Traces of deleted originals</strong><span>Deleted files can linger on disks. Turn on BitLocker, FileVault or LUKS as well.</span></li>
+              <li><strong>A tampered website</strong><span>A web app is only as trustworthy as the server that sends it. For high-stakes files, use the desktop app.</span></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="foundation">
+          <p><strong>Built on age, not on new inventions.</strong> Postlock uses <a href="https://age-encryption.org">age</a>, a modern file encryption format, through its reference implementations: <code>filippo.io/age</code> on the desktop and <code>age-encryption</code> in the browser. The post-quantum keys are age’s own hybrid keys (<code>age1pq1…</code>).</p>
+          <p><strong>Check our work.</strong> The full source is <a href="https://github.com/YOUR_GITHUB/postlock">on GitHub</a>. Releases are built by GitHub Actions from that source, with published checksums and signed build provenance, so you can confirm a download came from the code you can read.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download" aria-labelledby="download-title">
+      <div class="wrap">
+        <h2 id="download-title">Download the desktop app</h2>
+        <p class="lead">Free, no account, no tracking. Unzip it and open Postlock.</p>
+        <table class="downloads">
+          <tbody>
+            <tr>
+              <th scope="row">Windows</th>
+              <td class="os-note">Windows 10 and 11, no admin rights needed</td>
+              <td>
+                <a class="btn btn-primary btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-windows-amd64.zip">Intel or AMD</a>
+                <a class="btn btn-quiet btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-windows-arm64.zip">ARM</a>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">macOS</th>
+              <td class="os-note">Includes the Postlock app and the command-line tool</td>
+              <td>
+                <a class="btn btn-primary btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-macos-arm64.zip">Apple silicon</a>
+                <a class="btn btn-quiet btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-macos-amd64.zip">Intel</a>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">Linux</th>
+              <td class="os-note">Dialogs use zenity, preinstalled on most desktops</td>
+              <td>
+                <a class="btn btn-primary btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-linux-amd64.tar.gz">x86-64</a>
+                <a class="btn btn-quiet btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-linux-arm64.tar.gz">ARM64</a>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="callout">
+          <p><strong>First launch warnings are expected.</strong> The apps aren’t code-signed yet, so your system will ask before opening them.</p>
+          <p>Windows: choose “More info”, then “Run anyway”. macOS: right-click Postlock, choose “Open”, then confirm (on recent versions, allow it under System Settings → Privacy &amp; Security).</p>
+        </div>
+
+        <h3 class="verify-title">Check your download</h3>
+        <p>Every release lists SHA-256 checksums and carries a signed attestation that GitHub Actions built it from this repository. With the GitHub CLI:</p>
+<pre class="codeblock"><span class="c"># proves the file was built by this repo's release workflow</span>
+gh attestation verify postlock-windows-amd64.zip --repo YOUR_GITHUB/postlock
+
+<span class="c"># or compare checksums by hand</span>
+sha256sum -c SHA256SUMS --ignore-missing</pre>
+      </div>
+    </section>
+
+    <section class="section section-white" id="faq" aria-labelledby="faq-title">
+      <div class="wrap">
+        <h2 id="faq-title">Questions</h2>
+        <div class="faq">
+          <details>
+            <summary>Is Postlock really safe against quantum computers?</summary>
+            <div>
+              <p>No one can promise what future computers will do, but this is the best defense available today. ML-KEM is the post-quantum standard NIST chose after years of public analysis. Postlock pairs it with X25519, so even if ML-KEM were ever broken, your files would still be as safe as with today’s standard encryption.</p>
+              <p>The parts that encrypt your actual data (ChaCha20-Poly1305 and the file keys) are symmetric, and known quantum algorithms don’t break those.</p>
+            </div>
+          </details>
+          <details>
+            <summary>What if I forget my password or lose my key?</summary>
+            <div><p>Then the files can’t be opened, by you or anyone else. There is no backdoor and no reset. Store passwords in a password manager and keep a backup of your key file (it stays protected by its passphrase).</p></div>
+          </details>
+          <details>
+            <summary>Does it cost anything? What’s the catch?</summary>
+            <div><p>It’s free and open source, with no account, ads or tracking. The code is public so anyone can check it, improve it, or run their own copy.</p></div>
+          </details>
+          <details>
+            <summary>Do you collect anything?</summary>
+            <div><p>The site has no analytics, no cookies and no third-party scripts. Like any website, the hosting provider may log basic request details such as your IP address. Your files, text, passwords and keys never leave your device.</p></div>
+          </details>
+          <details>
+            <summary>Can I open Postlock files with other software?</summary>
+            <div><p>Yes. They’re standard age files. The official <code>age</code> command opens them with <code>age -d</code>, and your Postlock key file works with <code>age -d -i</code>. Files encrypted with age to an <code>age1pq1…</code> key open in Postlock too.</p></div>
+          </details>
+          <details>
+            <summary>How big can files be?</summary>
+            <div><p>The desktop app has no limit; it streams files instead of loading them into memory. The web app holds files in your browser’s memory, which is fine up to a few hundred megabytes on most computers.</p></div>
+          </details>
+          <details>
+            <summary>Why are public keys so long?</summary>
+            <div><p>Post-quantum keys are bigger than classic ones: an ML-KEM-768 public key is 1,184 bytes. You’ll copy and paste it rather than type it, so it’s a small price for keys built to last.</p></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div>
+        <p><strong>Postlock</strong> is free software under the MIT license.</p>
+        <p>Encryption by <a href="https://age-encryption.org">age</a> and its authors. Archivo typeface under the SIL Open Font License.</p>
+      </div>
+      <nav aria-label="Footer">
+        <a href="app.html">Web app</a>
+        <a href="https://github.com/YOUR_GITHUB/postlock">Source code</a>
+        <a href="https://github.com/YOUR_GITHUB/postlock/security/policy">Report a vulnerability</a>
+        <a href="vendor/LICENSES.txt">Third-party licenses</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

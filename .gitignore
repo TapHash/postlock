@@ -1,0 +1,6 @@
+/dist/
+/desktop/postlock
+/desktop/postlock.exe
+/desktop/cmd/postlock/rsrc_windows_*.syso
+/web/vendor-src/node_modules/
+.DS_Store

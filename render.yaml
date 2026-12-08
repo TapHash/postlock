@@ -1,0 +1,51 @@
+# Render Blueprint for the Postlock website (landing page + web app).
+# It's a static site: plain HTML, CSS and JS with no build step, so what is
+# served is exactly what's in web/public in this repository.
+#
+# Deploy: Render dashboard → New → Blueprint → pick this repo.
+services:
+  - type: web
+    runtime: static
+    name: postlock
+    buildCommand: echo "No build step. Serving web/public as-is."
+    staticPublishPath: ./web/public
+    buildFilter:
+      paths:
+        - web/public/**
+        - render.yaml
+    headers:
+      # The web app must never talk to the network: connect-src 'none' blocks
+      # fetch/XHR/WebSocket/beacons, form-action 'none' blocks form posts.
+      # Scripts and styles only from this site; no inline code, no eval.
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; worker-src 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types 'none'; upgrade-insecure-requests"
+      - path: /*
+        name: Strict-Transport-Security
+        value: "max-age=63072000; includeSubDomains"
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: no-referrer
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin
+      - path: /*
+        name: Cross-Origin-Embedder-Policy
+        value: require-corp
+      - path: /*
+        name: Cross-Origin-Resource-Policy
+        value: same-origin
+      - path: /*
+        name: Permissions-Policy
+        value: "accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-create=(), publickey-credentials-get=(), serial=(), usb=(), xr-spatial-tracking=()"
+      # Files aren't fingerprinted, so always revalidate: security fixes reach
+      # visitors on their next load.
+      - path: /*
+        name: Cache-Control
+        value: no-cache

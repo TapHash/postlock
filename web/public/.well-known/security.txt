@@ -1,0 +1,4 @@
+Contact: https://github.com/YOUR_GITHUB/postlock/security/advisories/new
+Policy: https://github.com/YOUR_GITHUB/postlock/blob/main/SECURITY.md
+Expires: 2027-12-31T23:59:59Z
+Preferred-Languages: en

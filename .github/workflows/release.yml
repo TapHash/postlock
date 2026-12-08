@@ -1,0 +1,90 @@
+name: Release
+
+# Push a tag like v1.0.0 to build, attest and publish a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - name: Windows and Linux
+            os: ubuntu-latest
+            targets: windows-amd64 windows-arm64 linux-amd64 linux-arm64
+          - name: macOS
+            os: macos-latest
+            targets: darwin-arm64 darwin-amd64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache: false # never restore a cache into a release build
+      - name: Verify module checksums and run tests
+        run: |
+          go mod verify
+          go test -count=1 ./...
+      - name: Windows icon and manifest
+        if: runner.os == 'Linux'
+        working-directory: desktop/cmd/postlock
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          num=$(echo "${TAG#v}" | grep -oE '^[0-9]+(\.[0-9]+){0,3}')
+          go run github.com/tc-hib/go-winres@v0.3.3 simply \
+            --arch amd64,arm64 --out rsrc --manifest gui \
+            --icon ../../packaging/icon.png \
+            --product-name Postlock --file-description "Postlock post-quantum file encryption" \
+            --copyright "The Postlock contributors" \
+            --product-version "$num" --file-version "$num"
+      - name: Build archives
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGETS: ${{ matrix.targets }}
+        run: ./scripts/build-release.sh "$TAG" "$GITHUB_WORKSPACE/dist" $TARGETS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Attest and publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the GitHub release
+      id-token: write      # sign the build provenance
+      attestations: write  # store the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum postlock-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Postlock $TAG"
