@@ -351,7 +351,7 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 		if !ok {
 			return core.Secret{}, "", false
 		}
-		return core.Secret{Password: pass, Keys: []*core.PublicKey{pk}}, "with "+keyDescription+" and a separate password", true
+		return core.Secret{Password: pass, Keys: []*core.PublicKey{pk}}, "with " + keyDescription + " and a separate password", true
 	default:
 		pk, ok := myPublicKey(ks)
 		if !ok {
