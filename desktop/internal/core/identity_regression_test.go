@@ -137,15 +137,15 @@ func TestRequireInnerScryptRejectsInvalidRecipientProfiles(t *testing.T) {
 	valid := "age-encryption.org/v1\n-> scrypt c2FsdA 18\n--- bWFj\n"
 	cases := map[string]string{
 		"valid single scrypt": valid,
-		"no recipient":       "age-encryption.org/v1\n--- bWFj\n",
+		"no recipient":        "age-encryption.org/v1\n--- bWFj\n",
 		"two scrypt recipients": "age-encryption.org/v1\n" +
 			"-> scrypt c2FsdA 18\nbWFj\n-> scrypt Zm9v 18\nYmFy\n--- bWFj\n",
 		"mixed scrypt and hybrid": "age-encryption.org/v1\n" +
 			"-> scrypt c2FsdA 18\nbWFj\n-> mlkem768x25519 abc 1\nYmFy\n--- bWFj\n",
-		"non-password recipient": "age-encryption.org/v1\n-> mlkem768x25519 abc 1\n--- bWFj\n",
+		"non-password recipient":  "age-encryption.org/v1\n-> mlkem768x25519 abc 1\n--- bWFj\n",
 		"malformed scrypt stanza": "age-encryption.org/v1\n-> scrypt c2FsdA\n--- bWFj\n",
-		"wrong age version":      "age-encryption.org/v2\n-> scrypt c2FsdA 18\n--- bWFj\n",
-		"missing MAC terminator": "age-encryption.org/v1\n-> scrypt c2FsdA 18\n",
+		"wrong age version":       "age-encryption.org/v2\n-> scrypt c2FsdA 18\n--- bWFj\n",
+		"missing MAC terminator":  "age-encryption.org/v1\n-> scrypt c2FsdA 18\n",
 	}
 
 	for name, input := range cases {
