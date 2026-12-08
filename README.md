@@ -1,5 +1,9 @@
 # Postlock
 
+<p align="center">
+  <img src="docs/assets/postlock-github-banner.webp" alt="Postlock — File Encryption" width="100%">
+</p>
+
 **Two-layer post-quantum encryption for everyday files.** Lock files, folders and messages so
 they stay private even against future quantum computers. Free, open source, and everything
 happens on your own device.
