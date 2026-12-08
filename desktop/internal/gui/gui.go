@@ -287,6 +287,7 @@ const (
 	optPassword = "With a password"
 	optMyKey    = "With my post-quantum key"
 	optTheirKey = "For someone else (their public key)"
+	optDual     = "Dual-Factor (key + separate password)"
 )
 
 // chooseSecret asks how to lock. It returns the secret and a short
@@ -303,12 +304,13 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 	}
 	choice, err := zenity.List(
 		"How should "+what+" be locked?\n\n"+
-			"• Password: anyone with the password can unlock. Argon2id + scrypt, AES-256 + ChaCha20.\n"+
-			"• My key: only you, with your key file and its passphrase. ML-KEM-1024 + X-Wing.\n"+
-			"• Someone else: only the owner of that public key can unlock.\n\n"+
-			"Every file gets two independent post-quantum layers.",
-		[]string{optPassword, myKey, optTheirKey}, dialogOptions(
-			zenity.OKLabel("Continue"), zenity.Height(380), zenity.Width(600), zenity.DisallowEmpty())...)
+			"• Password: the password opens both encryption layers.\n"+
+			"• My key: only your Postlock private key can unlock.\n"+
+			"• Someone else: lock to their Postlock public key.\n"+
+			"• Dual-Factor: a Postlock key and a separate password are both required.\n\n"+
+			"Dual-Factor uses ML-KEM-1024 outside and age scrypt inside. Share the password separately from the key.",
+		[]string{optPassword, myKey, optTheirKey, optDual}, dialogOptions(
+			zenity.OKLabel("Continue"), zenity.Height(440), zenity.Width(640), zenity.DisallowEmpty())...)
 	if err != nil {
 		return core.Secret{}, "", false
 	}
@@ -320,31 +322,71 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 		}
 		return core.Secret{Password: pass}, "with your password", true
 	case optTheirKey:
-		for {
-			s, err := zenity.Entry("Paste their Postlock public key (it starts with plk1…):", dialogOptions(zenity.Width(600))...)
-			if err != nil {
-				return core.Secret{}, "", false
-			}
-			pk, err := core.ParsePublicKey(s)
-			if err != nil {
-				showErr(err)
-				continue
-			}
-			return core.Secret{Keys: []*core.PublicKey{pk}}, "for " + shortKey(pk.String()), true
-		}
-	default: // my key
-		if !ks.Exists() {
-			if !createKeyFlow(ks) {
-				return core.Secret{}, "", false
-			}
-		}
-		pub, err := ks.PublicKey()
-		if err != nil {
-			showErr(err)
+		pk, ok := askPublicKey()
+		if !ok {
 			return core.Secret{}, "", false
 		}
-		return core.Secret{Keys: []*core.PublicKey{pub}}, "with your post-quantum key", true
+		return core.Secret{Keys: []*core.PublicKey{pk}}, "for " + shortKey(pk.String()), true
+	case optDual:
+		who, err := zenity.List("Which Postlock key should be required?", []string{myKey, optTheirKey}, dialogOptions(
+			zenity.OKLabel("Continue"), zenity.CancelLabel("Back"), zenity.Width(560), zenity.DisallowEmpty())...)
+		if err != nil {
+			return core.Secret{}, "", false
+		}
+		var pk *core.PublicKey
+		var keyDescription string
+		if who == optTheirKey {
+			pk, _ = askPublicKey()
+			if pk == nil {
+				return core.Secret{}, "", false
+			}
+			keyDescription = "the recipient's key"
+		} else {
+			pk, _ = myPublicKey(ks)
+			if pk == nil {
+				return core.Secret{}, "", false
+			}
+			keyDescription = "your Postlock key"
+		}
+		pass, ok := askNewPassword("Choose the separate second-factor password. Do not reuse the passphrase that protects the private key file.")
+		if !ok {
+			return core.Secret{}, "", false
+		}
+		return core.Secret{Password: pass, Keys: []*core.PublicKey{pk}}, "with "+keyDescription+" and a separate password", true
+	default:
+		pk, ok := myPublicKey(ks)
+		if !ok {
+			return core.Secret{}, "", false
+		}
+		return core.Secret{Keys: []*core.PublicKey{pk}}, "with your post-quantum key", true
 	}
+}
+
+func askPublicKey() (*core.PublicKey, bool) {
+	for {
+		value, err := zenity.Entry("Paste their Postlock public key (it starts with plk1…):", dialogOptions(zenity.Width(600))...)
+		if err != nil {
+			return nil, false
+		}
+		pk, err := core.ParsePublicKey(value)
+		if err != nil {
+			showErr(err)
+			continue
+		}
+		return pk, true
+	}
+}
+
+func myPublicKey(ks core.KeyStore) (*core.PublicKey, bool) {
+	if !ks.Exists() && !createKeyFlow(ks) {
+		return nil, false
+	}
+	pub, err := ks.PublicKey()
+	if err != nil {
+		showErr(err)
+		return nil, false
+	}
+	return pub, true
 }
 
 func shortKey(k string) string {
@@ -397,9 +439,11 @@ func unlockFlow(paths []string) {
 		skipped = append(skipped, filepath.Base(p)+": "+e.Error())
 	}
 	var opener core.Opener
+	keyPaths := append(append([]string{}, plan.Key...), plan.Dual...)
+	passwordPaths := append(append([]string{}, plan.Password...), plan.Dual...)
 
-	if len(plan.Key) > 0 {
-		id, ok := unlockMyKey(len(plan.Key))
+	if len(keyPaths) > 0 {
+		id, ok := unlockMyKey(len(keyPaths))
 		if !ok {
 			return
 		}
@@ -407,15 +451,19 @@ func unlockFlow(paths []string) {
 			opener.Identities = append(opener.Identities, id)
 		}
 	}
-	if len(plan.Password) > 0 {
-		p, err := zenity.Entry(fmt.Sprintf("Enter the password for %s.", describe(plan.Password)), dialogOptions(zenity.HideText(), zenity.Width(560))...)
+	if len(passwordPaths) > 0 {
+		prompt := "Enter the password for " + describe(passwordPaths) + "."
+		if len(plan.Dual) > 0 {
+			prompt = "Enter the separate second-factor password for " + describe(plan.Dual) + "."
+		}
+		p, err := zenity.Entry(prompt, dialogOptions(zenity.HideText(), zenity.Width(560))...)
 		if err != nil {
 			return
 		}
 		opener.Password = p
 	}
 
-	todo := append(append([]string{}, plan.Password...), plan.Key...)
+	todo := append(append(append([]string{}, plan.Password...), plan.Key...), plan.Dual...)
 	if len(todo) == 0 {
 		if len(skipped) > 0 {
 			summarize("Unlocked", "", nil, nil, skipped)
@@ -454,7 +502,7 @@ func unlockFlow(paths []string) {
 			}
 			break
 		}
-		opener = core.Opener{Password: p}
+		opener = core.Opener{Password: p, Identities: append([]*core.Identity(nil), opener.Identities...)}
 		todo = pwWrong
 	}
 	summarize("Unlocked", "", results, failures, skipped)
