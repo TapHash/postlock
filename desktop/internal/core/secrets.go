@@ -42,8 +42,10 @@ const (
 var b64 = base64.RawURLEncoding
 
 func checksum(prefix string, payload []byte) []byte {
-	h := sha256.Sum256(append([]byte(prefix), payload...))
-	return h[:checksumSize]
+	h := sha256.New()
+	_, _ = h.Write([]byte(prefix))
+	_, _ = h.Write(payload)
+	return h.Sum(nil)[:checksumSize]
 }
 
 // GenerateIdentity creates a new two-layer key.
@@ -65,9 +67,20 @@ func (i *Identity) PublicKey() *PublicKey {
 }
 
 // Text returns the two secret key lines, as stored inside a key file.
+// Temporary copies of the ML-KEM seed are cleared after encoding.
 func (i *Identity) Text() string {
 	seed := i.Outer.Seed()
-	return i.Inner.String() + "\n" + secretPrefix + b64.EncodeToString(append(bytes.Clone(seed), checksum(secretPrefix, seed)...)) + "\n"
+	defer clear(seed)
+
+	sum := checksum(secretPrefix, seed)
+	payload := make([]byte, 0, len(seed)+len(sum))
+	payload = append(payload, seed...)
+	payload = append(payload, sum...)
+	clear(sum)
+
+	encoded := b64.EncodeToString(payload)
+	clear(payload)
+	return i.Inner.String() + "\n" + secretPrefix + encoded + "\n"
 }
 
 // String encodes the public key as "plk1" + base64url(ML-KEM-1024 key ||
