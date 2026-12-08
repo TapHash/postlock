@@ -121,8 +121,8 @@
 
   function syncShows() {
     document.querySelectorAll("[data-show]").forEach((node) => {
-      const [name, value] = node.getAttribute("data-show").split("=");
-      node.hidden = radio(name) !== value;
+      const [name, values] = node.getAttribute("data-show").split("=");
+      node.hidden = !values.split(",").includes(radio(name));
     });
   }
   document.querySelectorAll('input[type="radio"]').forEach((r) => r.addEventListener("change", () => {
@@ -199,9 +199,13 @@
     const level = strength(lockPw.value);
     meter.dataset.level = String(level);
     meter.firstElementChild.style.width = (level * 25) + "%";
+    const dual = radio("lock-method") === "dual";
+    const note = dual
+      ? " In Dual-Factor mode this is a separate second factor; do not reuse your key-file passphrase."
+      : " Anyone with the password can unlock, and nobody can recover it if it’s lost.";
     $("lock-pw-hint").textContent = level
-      ? strengthText[level] + ". Anyone with the password can unlock, and nobody can recover it if it’s lost."
-      : "Use at least 12 characters. Anyone with the password can unlock, and nobody can recover it if it’s lost.";
+      ? strengthText[level] + "." + note
+      : "Use at least 12 characters." + note;
     lockPw.removeAttribute("aria-invalid");
   });
   $("lock-pw-gen").addEventListener("click", () => {
@@ -266,8 +270,12 @@
         const problem = checkNewPassword(lockPw.value, lockPw2.value);
         if (problem) { lockPw.setAttribute("aria-invalid", "true"); throw new Error(problem); }
         secret = { password: lockPw.value };
-      } else {
+      } else if (how === "key") {
         secret = { keys: parsePublicKeys($("lock-keys").value) };
+      } else {
+        const problem = checkNewPassword(lockPw.value, lockPw2.value);
+        if (problem) { lockPw.setAttribute("aria-invalid", "true"); throw new Error(problem); }
+        secret = { password: lockPw.value, keys: parsePublicKeys($("lock-keys").value) };
       }
     } catch (err) {
       setStatus(status, "error", err.message);
@@ -289,7 +297,7 @@
         save.addEventListener("click", () => download(new Blob([armored], { type: "text/plain" }), "message.txt.plk"));
         out.append(el("h3", { text: "Your locked message" }), area, el("div", { class: "row" }, copy, save));
         setStatus(status, "ok", "Locked. Send the text above; it can only be unlocked " +
-          (how === "password" ? "with the password." : "by the owner of the key."));
+          (how === "password" ? "with the password." : how === "dual" ? "by the key owner with the separate second-factor password." : "by the owner of the key."));
       } else {
         const files = lockFiles.get();
         if (!files.length) throw new Error("Choose at least one file to lock.");
@@ -374,7 +382,12 @@
     const need = new Set();
     for (const it of items) {
       if (!it.kind) problems.push(it.name + " isn’t a Postlock file.");
-      else need.add(it.kind);
+      else if (it.kind === "dual") {
+        need.add("password");
+        need.add("key");
+      } else {
+        need.add(it.kind);
+      }
     }
     unlockItems = items.filter((it) => it.kind);
     $("unlock-pw-wrap").hidden = !need.has("password");
@@ -383,6 +396,8 @@
       note.textContent = "Add a locked file or message and Postlock will tell you what’s needed.";
     } else if (!need.size) {
       note.textContent = problems.join(" ");
+    } else if (items.some((it) => it.kind === "dual")) {
+      note.textContent = "Dual-Factor files require both the matching Postlock private key and the separate second-factor password." + (problems.length ? " " + problems.join(" ") : "");
     } else {
       const parts = [];
       if (need.has("password")) parts.push("the password");
