@@ -64,7 +64,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let output = serde_json::to_vec_pretty(&verified)?;
     let mut output = output;
-    output.push(b'\\n');
+    output.push(b'\n');
     fs::write(&args[2], output)?;
     println!(
         "RustCrypto ml-kem 0.3.4: verified {} ML-KEM-1024 seed/public-key vectors against Go",
