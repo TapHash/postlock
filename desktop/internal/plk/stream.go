@@ -169,6 +169,9 @@ func (r *reader) clearBuffers() {
 
 // Close discards any plaintext that has not yet been read.
 func (r *reader) Close() error {
+	if !r.done && r.err == nil {
+		r.err = io.ErrClosedPipe
+	}
 	r.clearBuffers()
 	return nil
 }
