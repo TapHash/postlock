@@ -22,7 +22,7 @@
   const EK = 1568, CT = 1568, SEED = 64;
   const CHUNK = 64 * 1024, TAG = 16, ENC_CHUNK = CHUNK + TAG;
   const MAX_RECIPIENTS = 16;
-  const MAX_PUBLIC_KEY_TEXT_BYTES = 4096;
+  const MAX_PUBLIC_KEY_TEXT_BYTES = 8192;
   const MAX_IDENTITY_TEXT_BYTES = 1 << 20;
   const ARGON = { m: 256 * 1024, t: 3, p: 4 };
   const ARGON_LIMITS = { m: ARGON.m, t: ARGON.t, p: ARGON.p };
