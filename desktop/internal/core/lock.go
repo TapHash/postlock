@@ -138,6 +138,10 @@ func LockFile(src string, secret Secret, o LockOptions) (Result, error) {
 		return res, err
 	}
 	defer in.Close()
+	opened, err := in.Stat()
+	if err != nil || !sameFileInfo(before, opened) {
+		return res, errors.New("source file changed before it could be locked")
+	}
 
 	dir := filepath.Dir(src)
 	tmp, err := createTemp(dir)
@@ -162,6 +166,10 @@ func LockFile(src string, secret Secret, o LockOptions) (Result, error) {
 	if _, err := io.Copy(w, io.TeeReader(counter, plainHash)); err != nil {
 		return res, fmt.Errorf("reading %s: %w", filepath.Base(src), err)
 	}
+	afterRead, err := in.Stat()
+	if err != nil || !sameFileInfo(before, afterRead) {
+		return res, errors.New("source file changed while being locked")
+	}
 	if err := w.Close(); err != nil {
 		return res, err
 	}
@@ -174,6 +182,9 @@ func LockFile(src string, secret Secret, o LockOptions) (Result, error) {
 
 	if err := verify(tmp, keys, plainHash.Sum(nil)); err != nil {
 		return res, err
+	}
+	if !sameFileState(src, before, plainHash.Sum(nil)) {
+		return res, errors.New("source file changed while being locked")
 	}
 	if err := tmp.Close(); err != nil {
 		return res, err
@@ -188,12 +199,13 @@ func LockFile(src string, secret Secret, o LockOptions) (Result, error) {
 
 	if o.RemoveOriginal {
 		in.Close()
-		if !sameFileState(src, before) {
-			res.Note = "original kept: it changed while being locked"
-		} else if err := os.Remove(src); err != nil {
+		removed, err := removeOriginalIfUnchanged(src, before, plainHash.Sum(nil))
+		if err != nil {
 			res.Note = "original kept: " + err.Error()
-		} else {
+		} else if removed {
 			res.Removed = true
+		} else {
+			res.Note = "original kept: it changed while being locked"
 		}
 	}
 	return res, nil
@@ -305,15 +317,20 @@ func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 	type entry struct {
 		rel  string
 		info fs.FileInfo
+		hash []byte
 	}
 	var entries []entry
 	var total int64
+	var limits archiveLimits
 	walkErr := filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if p == abs {
 			return nil
+		}
+		if err := limits.addEntry(); err != nil {
+			return err
 		}
 		rel, err := filepath.Rel(abs, p)
 		if err != nil {
@@ -328,8 +345,11 @@ func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 		}
 		switch {
 		case info.IsDir(), info.Mode().IsRegular():
-			entries = append(entries, entry{rel, info})
+			entries = append(entries, entry{rel: rel, info: info})
 			if info.Mode().IsRegular() {
+				if err := limits.addBytes(info.Size()); err != nil {
+					return err
+				}
 				total += info.Size()
 			}
 		default:
@@ -371,7 +391,8 @@ func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 	if err := tw.WriteHeader(dirHeader(top, fi)); err != nil {
 		return res, err
 	}
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		name := path.Join(top, filepath.ToSlash(e.rel))
 		if e.info.IsDir() {
 			if err := tw.WriteHeader(dirHeader(name, e.info)); err != nil {
@@ -379,10 +400,17 @@ func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 			}
 			continue
 		}
-		if err := addFile(tw, filepath.Join(abs, e.rel), name, e.info, progress); err != nil {
+		hash, err := addFile(tw, filepath.Join(abs, e.rel), name, e.info, progress)
+		if err != nil {
 			return res, err
 		}
+		e.hash = hash
 		done += e.info.Size()
+	}
+	for _, e := range entries {
+		if e.info.Mode().IsRegular() && !sameFileState(filepath.Join(abs, e.rel), e.info, e.hash) {
+			return res, fmt.Errorf("%s changed while being locked", e.rel)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		return res, err
@@ -415,22 +443,30 @@ func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 		for _, e := range entries {
 			if e.info.Mode().IsRegular() {
 				p := filepath.Join(abs, e.rel)
-				if !sameFileState(p, e.info) || os.Remove(p) != nil {
+				removed, err := removeOriginalIfUnchanged(p, e.info, e.hash)
+				if err != nil || !removed {
 					kept++
 				}
 			}
 		}
 		// Then remove now-empty folders, deepest first. os.Remove refuses
 		// non-empty folders, so anything new or skipped stays put.
-		dirs := []string{abs}
+		type directory struct {
+			path string
+			info fs.FileInfo
+		}
+		dirs := []directory{{path: abs, info: fi}}
 		for _, e := range entries {
 			if e.info.IsDir() {
-				dirs = append(dirs, filepath.Join(abs, e.rel))
+				dirs = append(dirs, directory{path: filepath.Join(abs, e.rel), info: e.info})
 			}
 		}
-		slices.SortFunc(dirs, func(a, b string) int { return len(b) - len(a) })
+		slices.SortFunc(dirs, func(a, b directory) int { return len(b.path) - len(a.path) })
 		for _, d := range dirs {
-			os.Remove(d)
+			now, err := os.Lstat(d.path)
+			if err == nil && now.IsDir() && os.SameFile(d.info, now) {
+				os.Remove(d.path)
+			}
 		}
 		if _, err := os.Lstat(abs); errors.Is(err, fs.ErrNotExist) {
 			res.Removed = true
@@ -456,12 +492,16 @@ func dirHeader(name string, fi fs.FileInfo) *tar.Header {
 	}
 }
 
-func addFile(tw *tar.Writer, p, name string, info fs.FileInfo, progress func(int64, int64)) error {
+func addFile(tw *tar.Writer, p, name string, info fs.FileInfo, progress func(int64, int64)) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !sameFileInfo(info, opened) {
+		return nil, fmt.Errorf("%s changed before being locked", name)
+	}
 	mode := int64(0o644)
 	if info.Mode().Perm()&0o111 != 0 {
 		mode = 0o755
@@ -475,17 +515,26 @@ func addFile(tw *tar.Writer, p, name string, info fs.FileInfo, progress func(int
 		Format:   tar.FormatPAX,
 	}
 	if err := tw.WriteHeader(hdr); err != nil {
-		return err
+		return nil, err
 	}
+	h := sha256.New()
 	cr := &countingReader{r: f, total: info.Size(), fn: progress}
-	n, err := io.CopyN(tw, cr, info.Size())
+	n, err := io.CopyN(io.MultiWriter(tw, h), cr, info.Size())
 	if err != nil {
-		return fmt.Errorf("%s changed while being locked (read %d of %d bytes): %w", name, n, info.Size(), err)
+		return nil, fmt.Errorf("%s changed while being locked (read %d of %d bytes): %w", name, n, info.Size(), err)
 	}
 	// If the file grew while we read it, fail rather than archive a truncated copy.
 	var probe [1]byte
 	if k, _ := f.Read(probe[:]); k > 0 {
-		return fmt.Errorf("%s changed while being locked", name)
+		return nil, fmt.Errorf("%s changed while being locked", name)
 	}
-	return nil
+	after, err := f.Stat()
+	if err != nil || !sameFileInfo(info, after) {
+		return nil, fmt.Errorf("%s changed while being locked", name)
+	}
+	now, err := os.Lstat(p)
+	if err != nil || !sameFileInfo(info, now) {
+		return nil, fmt.Errorf("%s was replaced while being locked", name)
+	}
+	return h.Sum(nil), nil
 }

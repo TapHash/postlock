@@ -216,7 +216,7 @@ func (o Opener) layers() ([]plk.Identity, []age.Identity, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		sid.SetMaxWorkFactor(20) // same cap as the browser; Postlock writes 18
+		sid.SetMaxWorkFactor(18)
 		inner = append(inner, sid)
 	}
 	if len(outer) == 0 {

@@ -58,9 +58,9 @@ const (
 	DefaultArgonThreads   = 4
 
 	// Limits accepted when reading, so a hostile file can't exhaust memory.
-	maxArgonMemoryKiB = 1024 * 1024
-	maxArgonTime      = 10
-	maxArgonThreads   = 16
+	maxArgonMemoryKiB = DefaultArgonMemoryKiB
+	maxArgonTime      = DefaultArgonTime
+	maxArgonThreads   = DefaultArgonThreads
 
 	labelHeader  = "postlock/v1 header"
 	labelPayload = "postlock/v1 payload"
