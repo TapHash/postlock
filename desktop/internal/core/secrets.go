@@ -405,6 +405,9 @@ func UnlockBytes(data []byte, o Opener) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if closer, ok := r.(io.Closer); ok {
+		defer closer.Close()
+	}
 	return io.ReadAll(r)
 }
 
