@@ -16,9 +16,9 @@ import (
 	"postlock/internal/plk"
 )
 
-// Cross-implementation vectors shared with the web app
-// (web/test/interop.mjs). Go writes web/test/vectors/go/, the browser code
-// writes web/test/vectors/js/, and each side must open the other's files.
+// Cross-implementation vectors shared with the browser and RustCrypto oracle.
+// Go writes web/test/vectors/go/, JavaScript writes web/test/vectors/js/,
+// and the independent RustCrypto tool writes web/test/vectors/rust/.
 //
 //	POSTLOCK_WRITE_VECTORS=1 go test ./internal/core -run Interop   # regenerate Go vectors
 //	node web/test/interop.mjs --write                                # regenerate JS vectors
