@@ -249,7 +249,10 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	outer, err := plk.Decrypt(src, outerIDs...)
+	br := bufio.NewReaderSize(src, 64*1024)
+	start, _ := br.Peek(10)
+	dual := len(start) == 10 && string(start[:8]) == plk.Magic && start[9] == byte(plk.KindDual)
+	outer, err := plk.Decrypt(br, outerIDs...)
 	switch {
 	case errors.Is(err, plk.ErrWrongSecret):
 		return nil, ErrWrongSecret
@@ -257,6 +260,12 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 		return nil, ErrNotLocked
 	case err != nil:
 		return nil, err
+	}
+	if dual {
+		outer, err = requireInnerScrypt(outer)
+		if err != nil {
+			return nil, err
+		}
 	}
 	inner, err := age.Decrypt(outer, innerIDs...)
 	if err != nil {
@@ -328,4 +337,42 @@ func UnlockBytes(data []byte, o Opener) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(r)
+}
+ 
+func requireInnerScrypt(r io.Reader) (io.Reader, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var header bytes.Buffer
+	line, err := br.ReadString('\n')
+	if err != nil || line != "age-encryption.org/v1\n" {
+		return nil, errors.New("dual-factor file has an invalid inner header")
+	}
+	header.WriteString(line)
+	total := len(line)
+	stanzas := 0
+	for {
+		line, err = br.ReadString('\n')
+		if err != nil {
+			return nil, errors.New("dual-factor file has an incomplete inner header")
+		}
+		total += len(line)
+		if total > 1<<20 {
+			return nil, errors.New("dual-factor inner header is too large")
+		}
+		header.WriteString(line)
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "--- ") {
+			break
+		}
+		if strings.HasPrefix(trimmed, "-> ") {
+			fields := strings.Fields(trimmed)
+			if len(fields) != 4 || fields[1] != "scrypt" {
+				return nil, errors.New("dual-factor file must use a password-protected inner age layer")
+			}
+			stanzas++
+		}
+	}
+	if stanzas != 1 {
+		return nil, errors.New("dual-factor file must contain exactly one inner scrypt recipient")
+	}
+	return io.MultiReader(bytes.NewReader(header.Bytes()), br), nil
 }
