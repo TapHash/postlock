@@ -43,6 +43,7 @@ Usage:
 
 Every file gets two independent layers: ML-KEM-1024 or Argon2id with AES-256-GCM
 outside, X-Wing (ML-KEM-768 + X25519) or scrypt with ChaCha20-Poly1305 inside.
+Dual-Factor requires a Postlock private key and a separate inner-layer password.
 Nothing is ever overwritten; output is verified before originals are removed.
 `
 
