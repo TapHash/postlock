@@ -129,8 +129,15 @@
   // A Postlock key = ML-KEM-1024 (outer) + X-Wing age key (inner).
   async function generateIdentity() {
     const seed = random(SEED);
-    const inner = await L.generateHybridIdentity();
-    return identityFromParts(seed, inner);
+    try {
+      const inner = await L.generateHybridIdentity();
+      return await identityFromParts(seed, inner);
+    } catch (err) {
+      // identityFromParts also clears the seed on all of its paths; this
+      // catch covers failures while generating the independent inner key.
+      seed.fill(0);
+      throw err;
+    }
   }
 
   async function identityFromParts(seed, inner) {
