@@ -217,37 +217,51 @@
   }
 
   async function headerMac(fileKey, raw) {
-    return L.hmac(L.sha512, hkdf(fileKey, undefined, "postlock/v1 header"), raw).subarray(0, MAC);
+    const key = hkdf(fileKey, undefined, "postlock/v1 header");
+    try {
+      return L.hmac(L.sha512, key, raw).subarray(0, MAC);
+    } finally {
+      key.fill(0);
+    }
   }
 
   // Builds the outer header; returns { header, payloadKey }.
   async function buildHeader(secret) {
     const fileKey = random(FILE_KEY);
-    let raw;
-    if (secret.keys && secret.keys.length) {
-      const kind = secret.password != null ? KIND_DUAL : KIND_KEYS;
-      const p = prefix(kind, new Uint8Array([secret.keys.length]));
-      const parts = [p];
-      for (const k of secret.keys) {
-        const { cipherText, sharedSecret } = L.ml_kem1024.encapsulate(k.ek);
-        const kek = hkdf(sharedSecret, undefined, "postlock/v1 mlkem1024");
-        sharedSecret.fill(0);
-        parts.push(cipherText, await seal(kek, ZERO_NONCE, fileKey, concat(p, cipherText)));
-        kek.fill(0);
+    try {
+      let raw;
+      if (secret.keys && secret.keys.length) {
+        const kind = secret.password != null ? KIND_DUAL : KIND_KEYS;
+        const p = prefix(kind, new Uint8Array([secret.keys.length]));
+        const parts = [p];
+        for (const k of secret.keys) {
+          const { cipherText, sharedSecret } = L.ml_kem1024.encapsulate(k.ek);
+          const kek = hkdf(sharedSecret, undefined, "postlock/v1 mlkem1024");
+          sharedSecret.fill(0);
+          try {
+            parts.push(cipherText, await seal(kek, ZERO_NONCE, fileKey, concat(p, cipherText)));
+          } finally {
+            kek.fill(0);
+          }
+        }
+        raw = concat(...parts);
+      } else {
+        const salt = random(SALT);
+        const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
+        const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
+        try {
+          raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
+        } finally {
+          kek.fill(0);
+        }
       }
-      raw = concat(...parts);
-    } else {
       const salt = random(SALT);
-      const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
-      const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
-      raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
-      kek.fill(0);
+      const header = concat(raw, await headerMac(fileKey, raw), salt);
+      const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
+      return { header, payloadKey };
+    } finally {
+      fileKey.fill(0);
     }
-    const salt = random(SALT);
-    const header = concat(raw, await headerMac(fileKey, raw), salt);
-    const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
-    fileKey.fill(0);
-    return { header, payloadKey };
   }
 
   // Returns the total header length (including MAC and payload salt) from
