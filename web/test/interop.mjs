@@ -87,7 +87,6 @@ await test("identity parser rejects duplicate and incomplete secret lines", asyn
   await rejects(P.parseIdentityText(innerLine), "bad-key");
   await rejects(P.parseIdentityText(lines.join("\n") + "\n" + seedLine), "bad-key");
   await rejects(P.parseIdentityText(lines.join("\n") + "\n" + innerLine), "bad-key");
-  await rejects(P.parseIdentityText("# test comment\r\n" + lines.join("\r\n")), "bad-key");
 });
 
 await test("identity parser accepts CRLF and comments without changing key bytes", async () => {
