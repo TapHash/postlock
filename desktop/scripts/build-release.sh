@@ -74,7 +74,7 @@ readme() {
   esac
   cat > "$dst" <<EOF
 Postlock ${VERSION}: post-quantum file encryption
-https://github.com/YOUR_GITHUB/postlock
+https://github.com/TapHash/postlock
 
 ${howto}
 
@@ -87,7 +87,7 @@ to exactly the original. Keep a backup of your key file: without it (or
 without your password) locked files can't be recovered by anyone.
 
 Verify this download: see "Check your download" on the website, or run
-  gh attestation verify <archive> --repo YOUR_GITHUB/postlock
+  gh attestation verify <archive> --repo TapHash/postlock
 EOF
 }
 

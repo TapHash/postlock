@@ -196,9 +196,9 @@
         </div>
 
         <div class="foundation">
-          <p><strong>Built from standards, not inventions.</strong> Every algorithm is a published standard: ML-KEM (FIPS 203), AES (FIPS 197), SHA-2, HKDF and HMAC, Argon2id (RFC 9106), and age as the inner layer. The outer format follows age’s proven design and is <a href="https://github.com/YOUR_GITHUB/postlock/blob/main/docs/FORMAT.md">documented byte by byte</a>; the browser and desktop versions are tested against each other in every build.</p>
+          <p><strong>Built from standards, not inventions.</strong> Every algorithm is a published standard: ML-KEM (FIPS 203), AES (FIPS 197), SHA-2, HKDF and HMAC, Argon2id (RFC 9106), and age as the inner layer. The outer format follows age’s proven design and is <a href="https://github.com/TapHash/postlock/blob/main/docs/FORMAT.md">documented byte by byte</a>; the browser and desktop versions are tested against each other in every build.</p>
           <p><strong>Honest status.</strong> The outer layer’s format is new and hasn’t had an independent audit yet. It was designed so that even a mistake in it leaves the inner age layer, with its own keys, fully intact.</p>
-          <p><strong>Check our work.</strong> The full source is <a href="https://github.com/YOUR_GITHUB/postlock">on GitHub</a>. Releases are built by GitHub Actions from that source, published as immutable releases with checksums and signed build provenance, so you can confirm a download came from the code you can read.</p>
+          <p><strong>Check our work.</strong> The full source is <a href="https://github.com/TapHash/postlock">on GitHub</a>. Releases are built by GitHub Actions from that source, published as immutable releases with checksums and signed build provenance, so you can confirm a download came from the code you can read.</p>
         </div>
       </div>
     </section>
@@ -213,24 +213,24 @@
               <th scope="row">Windows</th>
               <td class="os-note">Windows 10 and 11, no admin rights needed</td>
               <td>
-                <a class="btn btn-primary btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-windows-amd64.zip">Intel or AMD</a>
-                <a class="btn btn-quiet btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-windows-arm64.zip">ARM</a>
+                <a class="btn btn-primary btn-small" href="https://github.com/TapHash/postlock/releases/latest/download/postlock-windows-amd64.zip">Intel or AMD</a>
+                <a class="btn btn-quiet btn-small" href="https://github.com/TapHash/postlock/releases/latest/download/postlock-windows-arm64.zip">ARM</a>
               </td>
             </tr>
             <tr>
               <th scope="row">macOS</th>
               <td class="os-note">Includes the Postlock app and the command-line tool</td>
               <td>
-                <a class="btn btn-primary btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-macos-arm64.zip">Apple silicon</a>
-                <a class="btn btn-quiet btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-macos-amd64.zip">Intel</a>
+                <a class="btn btn-primary btn-small" href="https://github.com/TapHash/postlock/releases/latest/download/postlock-macos-arm64.zip">Apple silicon</a>
+                <a class="btn btn-quiet btn-small" href="https://github.com/TapHash/postlock/releases/latest/download/postlock-macos-amd64.zip">Intel</a>
               </td>
             </tr>
             <tr>
               <th scope="row">Linux</th>
               <td class="os-note">Dialogs use zenity, preinstalled on most desktops</td>
               <td>
-                <a class="btn btn-primary btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-linux-amd64.tar.gz">x86-64</a>
-                <a class="btn btn-quiet btn-small" href="https://github.com/YOUR_GITHUB/postlock/releases/latest/download/postlock-linux-arm64.tar.gz">ARM64</a>
+                <a class="btn btn-primary btn-small" href="https://github.com/TapHash/postlock/releases/latest/download/postlock-linux-amd64.tar.gz">x86-64</a>
+                <a class="btn btn-quiet btn-small" href="https://github.com/TapHash/postlock/releases/latest/download/postlock-linux-arm64.tar.gz">ARM64</a>
               </td>
             </tr>
           </tbody>
@@ -244,10 +244,10 @@
         <h3 class="verify-title">Check your download</h3>
         <p>Releases are immutable: once published, their files can’t be swapped, even by us. Each one lists SHA-256 checksums and carries signed attestations that GitHub Actions built it from this repository. With the GitHub CLI:</p>
 <pre class="codeblock"><span class="c"># proves the release hasn't changed since it was published</span>
-gh release verify v1.0.0 --repo YOUR_GITHUB/postlock
+gh release verify v1.0.0 --repo TapHash/postlock
 
 <span class="c"># proves this file was built by the repo's release workflow</span>
-gh attestation verify postlock-windows-amd64.zip --repo YOUR_GITHUB/postlock
+gh attestation verify postlock-windows-amd64.zip --repo TapHash/postlock
 
 <span class="c"># or compare checksums by hand</span>
 sha256sum -c SHA256SUMS --ignore-missing</pre>
@@ -303,8 +303,8 @@ sha256sum -c SHA256SUMS --ignore-missing</pre>
       </div>
       <nav aria-label="Footer">
         <a href="app.html">Web app</a>
-        <a href="https://github.com/YOUR_GITHUB/postlock">Source code</a>
-        <a href="https://github.com/YOUR_GITHUB/postlock/security/policy">Report a vulnerability</a>
+        <a href="https://github.com/TapHash/postlock">Source code</a>
+        <a href="https://github.com/TapHash/postlock/security/policy">Report a vulnerability</a>
         <a href="vendor/LICENSES.txt">Third-party licenses</a>
       </nav>
     </div>
