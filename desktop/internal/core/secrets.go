@@ -339,27 +339,44 @@ func UnlockBytes(data []byte, o Opener) ([]byte, error) {
 	return io.ReadAll(r)
 }
 
+const maxInnerAgeHeaderBytes = 1 << 20
+
+func readBoundedLine(r *bufio.Reader, remaining int) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(line)+len(part) > remaining {
+			return nil, errors.New("dual-factor inner header is too large")
+		}
+		line = append(line, part...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return line, nil
+	}
+}
+
 func requireInnerScrypt(r io.Reader) (io.Reader, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var header bytes.Buffer
-	line, err := br.ReadString('\n')
-	if err != nil || line != "age-encryption.org/v1\n" {
+	line, err := readBoundedLine(br, maxInnerAgeHeaderBytes)
+	if err != nil || string(line) != "age-encryption.org/v1\n" {
 		return nil, errors.New("dual-factor file has an invalid inner header")
 	}
-	header.WriteString(line)
+	header.Write(line)
 	total := len(line)
 	stanzas := 0
 	for {
-		line, err = br.ReadString('\n')
+		line, err = readBoundedLine(br, maxInnerAgeHeaderBytes-total)
 		if err != nil {
-			return nil, errors.New("dual-factor file has an incomplete inner header")
+			return nil, errors.New("dual-factor inner header is incomplete or too large")
 		}
 		total += len(line)
-		if total > 1<<20 {
-			return nil, errors.New("dual-factor inner header is too large")
-		}
-		header.WriteString(line)
-		trimmed := strings.TrimSpace(line)
+		header.Write(line)
+		trimmed := strings.TrimSpace(string(line))
 		if strings.HasPrefix(trimmed, "--- ") {
 			break
 		}
