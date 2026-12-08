@@ -266,14 +266,25 @@ func (o Opener) layers() ([]plk.Identity, []age.Identity, error) {
 // closeOnEOFReader keeps the outer PLK reader's plaintext buffers from
 // surviving after the inner age stream is consumed or abandoned.
 type closeOnEOFReader struct {
-	r      io.Reader
-	closer io.Closer
-	closed bool
+	r        io.Reader
+	closer   io.Closer
+	closed   bool
+	terminal error
 }
 
 func (r *closeOnEOFReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.closed {
+		if r.terminal != nil {
+			return 0, r.terminal
+		}
+		return 0, io.ErrClosedPipe
+	}
 	n, err := r.r.Read(p)
 	if err != nil {
+		r.terminal = err
 		_ = r.Close()
 	}
 	return n, err
@@ -284,8 +295,11 @@ func (r *closeOnEOFReader) Close() error {
 		return nil
 	}
 	r.closed = true
-	if r.closer != nil {
-		return r.closer.Close()
+	r.r = nil
+	closer := r.closer
+	r.closer = nil
+	if closer != nil {
+		return closer.Close()
 	}
 	return nil
 }
