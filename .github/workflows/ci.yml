@@ -73,6 +73,7 @@ jobs:
           go test -run=^$ -fuzz=FuzzDecrypt -fuzztime=10s ./internal/plk
           go test -run=^$ -fuzz=FuzzSafeArchivePath -fuzztime=10s ./internal/core
           go test -run=^$ -fuzz=FuzzRequireInnerScrypt -fuzztime=10s ./internal/core
+          go test -run=^$ -fuzz=FuzzParseIdentityText -fuzztime=10s ./internal/core
       - name: Cross-compile every release target
         run: ./scripts/build-release.sh ci "$RUNNER_TEMP/dist" linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64
 
