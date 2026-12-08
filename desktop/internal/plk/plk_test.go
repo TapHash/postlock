@@ -129,6 +129,45 @@ func TestSeedRestoresKey(t *testing.T) {
 	}
 }
 
+// Importing the same FIPS 203 d || z seed must reproduce the exact seed and
+// the exact derived encapsulation key, not merely a key that happens to work.
+func TestSeedImportIsByteForByteDeterministic(t *testing.T) {
+	first, err := GenerateKEMIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := first.Seed()
+	defer clear(seed)
+	if len(seed) != 64 {
+		t.Fatalf("ML-KEM-1024 seed length = %d, want 64", len(seed))
+	}
+
+	second, err := NewKEMIdentity(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := NewKEMIdentity(bytes.Clone(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, got := range map[string][]byte{
+		"second seed": second.Seed(),
+		"third seed":  third.Seed(),
+	} {
+		if !bytes.Equal(got, seed) {
+			clear(got)
+			t.Fatalf("%s differs byte-for-byte from imported seed", name)
+		}
+		clear(got)
+	}
+	wantEK := first.Recipient().Bytes()
+	if !bytes.Equal(second.Recipient().Bytes(), wantEK) ||
+		!bytes.Equal(third.Recipient().Bytes(), wantEK) {
+		t.Fatal("identical seed imports produced different ML-KEM encapsulation keys")
+	}
+}
+
 // Seed returns caller-owned bytes: clearing or modifying the export must not
 // mutate the live decapsulation key.
 func TestSeedReturnsIndependentCopy(t *testing.T) {
