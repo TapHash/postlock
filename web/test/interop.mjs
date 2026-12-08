@@ -65,6 +65,31 @@ await test("ML-KEM seed import is byte-for-byte deterministic in JavaScript", as
   assert.deepEqual(id.seed, encoded.slice(0, 64));
 });
 
+await test("ML-KEM seed import remains byte-for-byte stable across 16 distinct seeds", async () => {
+  const prefix = "POSTLOCK-SECRET-KEY-1";
+  const encoder = new TextEncoder();
+  const join = (...parts) => {
+    const size = parts.reduce((total, part) => total + part.length, 0);
+    const out = new Uint8Array(size);
+    let offset = 0;
+    for (const part of parts) { out.set(part, offset); offset += part.length; }
+    return out;
+  };
+  for (let sample = 0; sample < 16; sample++) {
+    const seed = Uint8Array.from({ length: 64 }, (_, i) => (sample * 73 + i * 29 + (i >>> 1)) & 255);
+    const sum = globalThis.pqlib.sha256(join(encoder.encode(prefix), seed)).slice(0, 4);
+    const line = prefix + globalThis.pqlib.base64urlnopad.encode(join(seed, sum));
+    const text = id.inner + "\n" + line + "\n";
+    const first = await P.parseIdentityText(text);
+    const second = await P.parseIdentityText(text);
+    assert.deepEqual(first.seed, seed);
+    assert.deepEqual(second.seed, seed);
+    assert.deepEqual(second.outerSecret, first.outerSecret);
+    assert.deepEqual(second.outerPublic, first.outerPublic);
+    assert.equal(second.publicKey, first.publicKey);
+  }
+});
+
 await test("identity parser rejects every single-bit seed/checksum mutation", async () => {
   const lines = id.text.trim().split("\n");
   const prefix = "POSTLOCK-SECRET-KEY-1";
