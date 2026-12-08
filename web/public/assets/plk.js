@@ -134,10 +134,15 @@
   }
 
   async function identityFromParts(seed, inner) {
-    const { publicKey, secretKey } = L.ml_kem1024.keygen(seed);
-    const innerPub = await L.identityToRecipient(inner);
-    const text = inner + "\n" + SECRET_PREFIX + L.base64urlnopad.encode(concat(seed, checksum(SECRET_PREFIX, seed))) + "\n";
-    return { text, seed, outerSecret: secretKey, outerPublic: publicKey, inner, innerPub, publicKey: encodePublicKey(publicKey, innerPub) };
+    try {
+      const { publicKey, secretKey } = L.ml_kem1024.keygen(seed);
+      const innerPub = await L.identityToRecipient(inner);
+      const text = inner + "\n" + SECRET_PREFIX + L.base64urlnopad.encode(concat(seed, checksum(SECRET_PREFIX, seed))) + "\n";
+      return { text, outerSecret: secretKey, outerPublic: publicKey, inner, innerPub, publicKey: encodePublicKey(publicKey, innerPub) };
+    } finally {
+      // The expanded private key is retained; the original seed is no longer needed.
+      seed.fill(0);
+    }
   }
 
   function encodePublicKey(ek, innerPub) {
@@ -170,28 +175,34 @@
       throw new PostlockError("bad-key", "The key file is too large.");
     }
     let seed = null, inner = null;
-    for (let line of text.split(/\r?\n/)) {
-      line = line.trim();
-      if (line.startsWith(SECRET_PREFIX)) {
-        if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
-        let raw;
-        try { raw = L.base64urlnopad.decode(line.slice(SECRET_PREFIX.length)); } catch { raw = null; }
-        if (!raw || raw.length !== SEED + 4 || !equal(raw.subarray(SEED), checksum(SECRET_PREFIX, raw.subarray(0, SEED)))) {
-          throw new PostlockError("bad-key", "The key file is damaged.");
-        }
-        seed = raw.slice(0, SEED);
-      } else if (line.startsWith("AGE-SECRET-KEY-PQ-1")) {
-        if (inner) throw new PostlockError("bad-key", "The key file contains more than one key.");
-        inner = line;
-      } else if (line.startsWith("AGE-SECRET-KEY-1")) {
-        throw new PostlockError("bad-key", "That’s a classic age key, not a Postlock key.");
-      }
-    }
-    if (!seed || !inner) throw new PostlockError("bad-key", "No Postlock key found. A key file has both a POSTLOCK-SECRET-KEY-1 and an AGE-SECRET-KEY-PQ-1 line.");
     try {
-      return await identityFromParts(seed, inner);
-    } catch {
-      throw new PostlockError("bad-key", "The key file is damaged.");
+      for (let line of text.split(/\\r?\\n/)) {
+        line = line.trim();
+        if (line.startsWith(SECRET_PREFIX)) {
+          if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
+          let raw;
+          try { raw = L.base64urlnopad.decode(line.slice(SECRET_PREFIX.length)); } catch { raw = null; }
+          if (!raw || raw.length !== SEED + 4 || !equal(raw.subarray(SEED), checksum(SECRET_PREFIX, raw.subarray(0, SEED)))) {
+            if (raw) raw.fill(0);
+            throw new PostlockError("bad-key", "The key file is damaged.");
+          }
+          seed = raw.slice(0, SEED);
+          raw.fill(0);
+        } else if (line.startsWith("AGE-SECRET-KEY-PQ-1")) {
+          if (inner) throw new PostlockError("bad-key", "The key file contains more than one key.");
+          inner = line;
+        } else if (line.startsWith("AGE-SECRET-KEY-1")) {
+          throw new PostlockError("bad-key", "That’s a classic age key, not a Postlock key.");
+        }
+      }
+      if (!seed || !inner) throw new PostlockError("bad-key", "No Postlock key found. A key file has both a POSTLOCK-SECRET-KEY-1 and an AGE-SECRET-KEY-PQ-1 line.");
+      try {
+        return await identityFromParts(seed, inner);
+      } catch {
+        throw new PostlockError("bad-key", "The key file is damaged.");
+      }
+    } finally {
+      if (seed) seed.fill(0);
     }
   }
 
