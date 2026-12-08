@@ -112,6 +112,7 @@ for target in "$@"; do
       dir="$stage/postlock-${VERSION}-linux-${arch}"
       mkdir -p "$dir"
       GOOS=linux GOARCH=$arch go build -ldflags "$LDFLAGS" -o "$dir/postlock" ./cmd/postlock
+      cp packaging/icon.png "$dir/postlock.png"
       readme linux "$dir/README.txt"
       licenses linux "$dir/THIRD_PARTY_LICENSES.txt"
       cp ../LICENSE "$dir/LICENSE"
@@ -125,6 +126,7 @@ for target in "$@"; do
       mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
       GOOS=darwin GOARCH=$arch go build -ldflags "$LDFLAGS" -o "$app/Contents/MacOS/postlock" ./cmd/postlock
       cp "$app/Contents/MacOS/postlock" "$dir/postlock"
+      cp packaging/icon.png "$app/Contents/Resources/postlock.png"
       sed "s/__VERSION__/${VERSION#v}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
       if command -v iconutil >/dev/null && command -v sips >/dev/null; then
         iconset="$stage/postlock.iconset"
