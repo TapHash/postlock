@@ -337,29 +337,42 @@
 
   // Encrypts a stream of age bytes into STREAM chunks.
   function encryptStream(payloadKey) {
-    let keyP = aes(payloadKey, "encrypt");
-    let buf = new Uint8Array(CHUNK), len = 0, counter = 0;
+    const keyP = aes(payloadKey, "encrypt");
+    const buf = new Uint8Array(CHUNK);
+    let len = 0, counter = 0;
+    const clear = () => {
+      buf.fill(0);
+      payloadKey.fill(0);
+      len = 0;
+    };
     const sealChunk = async (data, last) => {
       const k = await keyP;
-      const out = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonceFor(counter++, last), tagLength: 128 }, k, data));
-      return out;
+      return new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonceFor(counter++, last), tagLength: 128 }, k, data));
     };
-    return new TransformStream({
+    const stream = new TransformStream({
       async transform(chunk, ctl) {
-        let off = 0;
-        while (off < chunk.length) {
-          if (len === CHUNK) { ctl.enqueue(await sealChunk(buf, false)); len = 0; }
-          const n = Math.min(CHUNK - len, chunk.length - off);
-          buf.set(chunk.subarray(off, off + n), len);
-          len += n; off += n;
+        try {
+          let off = 0;
+          while (off < chunk.length) {
+            if (len === CHUNK) { ctl.enqueue(await sealChunk(buf, false)); len = 0; }
+            const n = Math.min(CHUNK - len, chunk.length - off);
+            buf.set(chunk.subarray(off, off + n), len);
+            len += n; off += n;
+          }
+        } catch (err) {
+          clear();
+          throw err;
         }
       },
       async flush(ctl) {
-        ctl.enqueue(await sealChunk(buf.subarray(0, len), true));
-        buf.fill(0);
-        payloadKey.fill(0);
+        try {
+          ctl.enqueue(await sealChunk(buf.subarray(0, len), true));
+        } finally {
+          clear();
+        }
       },
     });
+    return { stream, clear };
   }
 
   // Decrypts STREAM chunks. Holds back each chunk until it knows whether
@@ -415,10 +428,18 @@
   async function lockBlob(blob, secret) {
     checkSecret(secret);
     const { header, payloadKey } = await buildHeader(secret);
-    const inner = await innerEncrypter(secret).encrypt(blob.stream());
-    const outer = inner.pipeThrough(encryptStream(payloadKey));
-    const body = await new Response(outer).blob();
-    return new Blob([header, body], { type: "application/octet-stream" });
+    let encryptor;
+    try {
+      const inner = await innerEncrypter(secret).encrypt(blob.stream());
+      encryptor = encryptStream(payloadKey);
+      const outer = inner.pipeThrough(encryptor.stream);
+      const body = await new Response(outer).blob();
+      return new Blob([header, body], { type: "application/octet-stream" });
+    } catch (err) {
+      if (encryptor) encryptor.clear();
+      payloadKey.fill(0);
+      throw err;
+    }
   }
 
   async function lockBytes(bytes, secret) {
@@ -505,7 +526,13 @@
 
   async function sealIdentity(identity, passphrase) {
     const plain = `# Postlock key: two independent post-quantum key pairs. Keep it secret.\n# created: ${new Date().toISOString().replace(/\.\d+Z$/, "Z")}\n# public key: ${identity.publicKey}\n${identity.text}`;
-    return armor(await lockBytes(te.encode(plain), { password: passphrase }));
+    const bytes = te.encode(plain);
+    try {
+      return armor(await lockBytes(bytes, { password: passphrase }));
+    } finally {
+      bytes.fill(0);
+      identity.text = "";
+    }
   }
 
   // Returns { sealed: boolean } for a key file's bytes.
@@ -521,11 +548,13 @@
       let plain;
       try {
         plain = await unlockBytes(new Uint8Array(await blob.arrayBuffer()), { password: passphrase });
+        return await parseIdentityText(td.decode(plain));
       } catch (err) {
         if (err.code === "wrong-secret") throw new PostlockError("wrong-secret", "Wrong passphrase for the key file.");
         throw err;
+      } finally {
+        if (plain) plain.fill(0);
       }
-      return parseIdentityText(td.decode(plain));
     }
     return parseIdentityText(td.decode(bytes));
   }
