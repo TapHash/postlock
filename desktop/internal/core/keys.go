@@ -159,6 +159,7 @@ func (k KeyStore) Unlock(passphrase string) (*Identity, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	defer clear(data)
 	id, err := LoadIdentity(data, passphrase)
 	if err != nil {
 		return nil, err
@@ -198,6 +199,7 @@ func (k KeyStore) Backup(dst string) error {
 	if err != nil {
 		return err
 	}
+	defer clear(data)
 	return writeNew(dst, data, 0o600)
 }
 
