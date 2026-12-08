@@ -1,8 +1,12 @@
-// Package core implements Postlock's file and folder encryption on top of the
-// age v1 format (https://age-encryption.org/v1), using filippo.io/age.
+// Package core implements Postlock's file and folder locking.
 //
-// Postlock never implements cryptography itself. Its job is the file handling
-// around it, which is where most real-world data loss happens:
+// Every locked file has two independent encryption layers:
+//
+//	outer: PLK1 (package plk) — ML-KEM-1024 or Argon2id, AES-256-GCM, 256-bit keys
+//	inner: age v1 (filippo.io/age) — X-Wing (ML-KEM-768 + X25519) or scrypt, ChaCha20-Poly1305
+//
+// Each layer has its own keys, so an attacker must break both. Around the
+// cryptography, core does the file handling where real-world data loss happens:
 //
 //   - output is written to a temporary file next to the destination, fsynced,
 //     then committed with a no-clobber link/rename, so nothing is ever
@@ -32,14 +36,15 @@ import (
 	"time"
 
 	"filippo.io/age"
+
+	"postlock/internal/plk"
 )
 
 const (
-	// Ext is appended to locked files. Postlock files are standard age files,
-	// so they also open with the official age tool (age -d).
-	Ext = ".age"
-	// ArchiveExt marks a locked folder (a tar archive inside an age file).
-	ArchiveExt = ".tar.age"
+	// Ext is appended to locked files.
+	Ext = ".plk"
+	// ArchiveExt marks a locked folder (a tar archive inside a Postlock file).
+	ArchiveExt = ".tar.plk"
 )
 
 // LockOptions control how files and folders are locked.
@@ -48,7 +53,7 @@ type LockOptions struct {
 	// verified, and only if the original didn't change in the meantime.
 	// Deleting is not secure erasure: see SECURITY.md.
 	RemoveOriginal bool
-	// AutoRename picks "name (1).ext.age" instead of failing if the output exists.
+	// AutoRename picks "name (1).ext.plk" instead of failing if the output exists.
 	AutoRename bool
 	// Progress, if set, is called as bytes are processed.
 	Progress func(done, total int64)
@@ -95,23 +100,6 @@ func (c *captureRecipient) WrapWithLabels(fileKey []byte) ([]*age.Stanza, []stri
 
 func (c *captureRecipient) wipe() { clear(c.fileKey) }
 
-// RequirePostQuantum rejects recipient sets that are not post-quantum secure.
-// Passwords (scrypt) are symmetric and therefore post-quantum; age public keys
-// must be hybrid ML-KEM-768 + X25519 (age1pq1…).
-func RequirePostQuantum(recipients []age.Recipient) error {
-	if len(recipients) == 0 {
-		return errors.New("no password or key given")
-	}
-	for _, r := range recipients {
-		switch r.(type) {
-		case *age.HybridRecipient, *age.ScryptRecipient:
-		default:
-			return errors.New("only post-quantum keys (age1pq1…) and passwords are allowed")
-		}
-	}
-	return nil
-}
-
 func checkProtected(target string, protected []string) error {
 	for _, p := range protected {
 		if p == "" {
@@ -124,10 +112,11 @@ func checkProtected(target string, protected []string) error {
 	return nil
 }
 
-// LockFile encrypts the regular file src to src+".age" in the same folder.
-func LockFile(src string, recipients []age.Recipient, o LockOptions) (Result, error) {
+// LockFile encrypts the regular file src to src+".plk" in the same folder.
+func LockFile(src string, secret Secret, o LockOptions) (Result, error) {
 	res := Result{Src: src}
-	if err := RequirePostQuantum(recipients); err != nil {
+	outerRs, innerRs, err := secret.layers()
+	if err != nil {
 		return res, err
 	}
 	if err := checkProtected(src, o.Protected); err != nil {
@@ -162,16 +151,13 @@ func LockFile(src string, recipients []age.Recipient, o LockOptions) (Result, er
 		}
 	}()
 
-	capture := &captureRecipient{inner: recipients[0]}
-	defer capture.wipe()
-	all := append([]age.Recipient{capture}, recipients[1:]...)
-
 	plainHash := sha256.New()
 	bw := bufio.NewWriterSize(tmp, 1<<20)
-	w, err := age.Encrypt(bw, all...)
+	w, keys, err := encryptLayers(bw, outerRs, innerRs)
 	if err != nil {
 		return res, err
 	}
+	defer keys.wipe()
 	counter := &countingReader{r: in, total: before.Size(), fn: o.Progress}
 	if _, err := io.Copy(w, io.TeeReader(counter, plainHash)); err != nil {
 		return res, fmt.Errorf("reading %s: %w", filepath.Base(src), err)
@@ -186,7 +172,7 @@ func LockFile(src string, recipients []age.Recipient, o LockOptions) (Result, er
 		return res, err
 	}
 
-	if err := verify(tmp, capture.fileKey, plainHash.Sum(nil)); err != nil {
+	if err := verify(tmp, keys, plainHash.Sum(nil)); err != nil {
 		return res, err
 	}
 	if err := tmp.Close(); err != nil {
@@ -213,22 +199,67 @@ func LockFile(src string, recipients []age.Recipient, o LockOptions) (Result, er
 	return res, nil
 }
 
-// verify re-reads the encrypted file from disk, decrypts it with the captured
-// file key (this checks the header MAC and every payload chunk), and compares
-// the plaintext hash with what was encrypted.
-func verify(f *os.File, fileKey, wantHash []byte) error {
-	if len(fileKey) == 0 {
-		return errors.New("verification failed: file key not captured")
+// layerKeys are the two random file keys of a file being written, kept only
+// long enough to verify it.
+type layerKeys struct {
+	outer []byte
+	inner *captureRecipient
+}
+
+func (k layerKeys) wipe() {
+	clear(k.outer)
+	k.inner.wipe()
+}
+
+// layeredWriter closes the inner layer, then the outer one.
+type layeredWriter struct{ inner, outer io.WriteCloser }
+
+func (l layeredWriter) Write(p []byte) (int, error) { return l.inner.Write(p) }
+func (l layeredWriter) Close() error {
+	if err := l.inner.Close(); err != nil {
+		return err
+	}
+	return l.outer.Close()
+}
+
+// encryptLayers returns a writer that encrypts with age (inner) and then
+// with PLK1 (outer) into dst.
+func encryptLayers(dst io.Writer, outerRs []plk.Recipient, innerRs []age.Recipient) (io.WriteCloser, layerKeys, error) {
+	ow, outerKey, err := plk.Encrypt(dst, outerRs...)
+	if err != nil {
+		return nil, layerKeys{}, err
+	}
+	capture := &captureRecipient{inner: innerRs[0]}
+	keys := layerKeys{outer: outerKey, inner: capture}
+	iw, err := age.Encrypt(ow, append([]age.Recipient{capture}, innerRs[1:]...)...)
+	if err != nil {
+		keys.wipe()
+		return nil, layerKeys{}, err
+	}
+	return layeredWriter{inner: iw, outer: ow}, keys, nil
+}
+
+// verify re-reads the locked file from disk and decrypts both layers with
+// the file keys captured while writing. That checks both header MACs and
+// every chunk of both layers; then the plaintext hash must match what was
+// read from the original.
+func verify(f *os.File, keys layerKeys, wantHash []byte) error {
+	if len(keys.outer) == 0 || len(keys.inner.fileKey) == 0 {
+		return errors.New("verification failed: file keys not captured")
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	r, err := age.Decrypt(bufio.NewReaderSize(f, 1<<20), age.NewInjectedFileKeyIdentity(fileKey))
+	outer, err := plk.Decrypt(bufio.NewReaderSize(f, 1<<20), plk.FileKeyIdentity(keys.outer))
 	if err != nil {
-		return fmt.Errorf("verification failed: %w", err)
+		return fmt.Errorf("verification failed (outer layer): %w", err)
+	}
+	inner, err := age.Decrypt(outer, age.NewInjectedFileKeyIdentity(keys.inner.fileKey))
+	if err != nil {
+		return fmt.Errorf("verification failed (inner layer): %w", err)
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, r); err != nil {
+	if _, err := io.Copy(h, inner); err != nil {
 		return fmt.Errorf("verification failed: %w", err)
 	}
 	if subtle.ConstantTimeCompare(h.Sum(nil), wantHash) != 1 {
@@ -237,13 +268,14 @@ func verify(f *os.File, fileKey, wantHash []byte) error {
 	return nil
 }
 
-// LockFolder packs dir into a tar archive and encrypts it to dir+".tar.age"
+// LockFolder packs dir into a tar archive and encrypts it to dir+".tar.plk"
 // next to the folder. File names, sizes and structure are hidden inside the
 // encrypted archive. Symlinks and special files are skipped (never followed).
-func LockFolder(dir string, recipients []age.Recipient, o LockOptions) (Result, error) {
+func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 	dir = filepath.Clean(dir)
 	res := Result{Src: dir}
-	if err := RequirePostQuantum(recipients); err != nil {
+	outerRs, innerRs, err := secret.layers()
+	if err != nil {
 		return res, err
 	}
 	if err := checkProtected(dir, o.Protected); err != nil {
@@ -320,16 +352,13 @@ func LockFolder(dir string, recipients []age.Recipient, o LockOptions) (Result, 
 		}
 	}()
 
-	capture := &captureRecipient{inner: recipients[0]}
-	defer capture.wipe()
-	all := append([]age.Recipient{capture}, recipients[1:]...)
-
 	tarHash := sha256.New()
 	bw := bufio.NewWriterSize(tmp, 1<<20)
-	w, err := age.Encrypt(bw, all...)
+	w, keys, err := encryptLayers(bw, outerRs, innerRs)
 	if err != nil {
 		return res, err
 	}
+	defer keys.wipe()
 	tw := tar.NewWriter(io.MultiWriter(w, tarHash))
 	top := filepath.Base(abs)
 	var done int64
@@ -367,7 +396,7 @@ func LockFolder(dir string, recipients []age.Recipient, o LockOptions) (Result, 
 	if err := tmp.Sync(); err != nil {
 		return res, err
 	}
-	if err := verify(tmp, capture.fileKey, tarHash.Sum(nil)); err != nil {
+	if err := verify(tmp, keys, tarHash.Sum(nil)); err != nil {
 		return res, err
 	}
 	if err := tmp.Close(); err != nil {

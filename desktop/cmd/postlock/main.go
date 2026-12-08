@@ -12,28 +12,26 @@ import (
 	"path/filepath"
 	"strings"
 
-	"filippo.io/age"
-
 	"postlock/internal/core"
 	"postlock/internal/gui"
 	"postlock/internal/integrate"
 	"postlock/internal/version"
 )
 
-const usage = `Postlock — post-quantum file encryption (age format)
+const usage = `Postlock — two-layer post-quantum file encryption
 
 Usage:
   postlock                          open the Postlock dialogs
   postlock lock [options] PATH...   lock files and folders
       -p, --password                use a password (asked twice) [default]
       -m, --me                      lock to your own post-quantum key
-      -r, --to KEY                  lock to someone's public key (age1pq1…), repeatable
+      -r, --to KEY                  lock to someone's public key (plk1…), repeatable
       -R, --to-file FILE            lock to every public key listed in FILE
           --rm                      remove originals after the locked copy is verified
   postlock unlock [options] FILE...
       -i, --key FILE                use this key file instead of your Postlock key
           --no-extract              keep locked folders as .tar instead of unpacking
-          --rm                      remove the .age file after unlocking
+          --rm                      remove the .plk file after unlocking
   postlock key new                  create your post-quantum key pair
   postlock key show                 print your public key (safe to share)
   postlock key backup DEST          copy your passphrase-protected key file
@@ -42,7 +40,8 @@ Usage:
   postlock install | uninstall      add/remove right-click menu entries
   postlock version
 
-Locked files are standard age files: they also open with "age -d".
+Every file gets two independent layers: ML-KEM-1024 or Argon2id with AES-256-GCM
+outside, X-Wing (ML-KEM-768 + X25519) or scrypt with ChaCha20-Poly1305 inside.
 Nothing is ever overwritten; output is verified before originals are removed.
 `
 
@@ -160,45 +159,50 @@ func cmdLock(args []string) error {
 		return err
 	}
 
-	var recipients []age.Recipient
+	var secret core.Secret
 	for _, k := range append(flags["r"], flags["to"]...) {
-		r, err := core.ParsePublicKey(k)
+		pk, err := core.ParsePublicKey(k)
 		if err != nil {
 			return err
 		}
-		recipients = append(recipients, r)
+		secret.Keys = append(secret.Keys, pk)
 	}
 	for _, f := range append(flags["R"], flags["to-file"]...) {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return err
 		}
-		rs, err := age.ParsePostQuantumRecipients(strings.NewReader(string(data)))
-		if err != nil {
-			return fmt.Errorf("%s: %w (only post-quantum age1pq1… keys are accepted)", f, err)
+		found := 0
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			pk, err := core.ParsePublicKey(line)
+			if err != nil {
+				return fmt.Errorf("%s: %w", f, err)
+			}
+			secret.Keys = append(secret.Keys, pk)
+			found++
 		}
-		recipients = append(recipients, rs...)
+		if found == 0 {
+			return fmt.Errorf("%s: no public keys found", f)
+		}
 	}
 	if has(flags, "m", "me") {
 		pub, err := ks.PublicKey()
 		if err != nil {
 			return fmt.Errorf("%w (create one with: postlock key new)", err)
 		}
-		recipients = append(recipients, pub)
+		secret.Keys = append(secret.Keys, pub)
 	}
-	if has(flags, "p", "password") || len(recipients) == 0 {
-		if len(recipients) > 0 {
-			return errors.New("a password can't be combined with keys (age keeps password files password-only)")
+	if has(flags, "p", "password") || len(secret.Keys) == 0 {
+		if len(secret.Keys) > 0 {
+			return errors.New("a password can't be combined with keys")
 		}
-		pass, err := askNewSecret("Password")
-		if err != nil {
+		if secret.Password, err = askNewSecret("Password"); err != nil {
 			return err
 		}
-		r, err := core.PasswordRecipient(pass)
-		if err != nil {
-			return err
-		}
-		recipients = []age.Recipient{r}
 	}
 
 	opts := core.LockOptions{RemoveOriginal: has(flags, "rm"), Protected: []string{ks.Dir}}
@@ -207,9 +211,9 @@ func cmdLock(args []string) error {
 		fi, err := os.Lstat(p)
 		var res core.Result
 		if err == nil && fi.IsDir() {
-			res, err = core.LockFolder(p, recipients, opts)
+			res, err = core.LockFolder(p, secret, opts)
 		} else if err == nil {
-			res, err = core.LockFile(p, recipients, opts)
+			res, err = core.LockFile(p, secret, opts)
 		}
 		if err != nil {
 			failed++
@@ -256,36 +260,20 @@ func cmdUnlock(args []string) error {
 		fmt.Fprintf(os.Stderr, "skipped  %s: %v\n", p, e)
 	}
 
-	var ids []age.Identity
+	var opener core.Opener
 	if len(plan.Password) > 0 {
-		pass, err := askSecret("Password: ")
-		if err != nil {
+		if opener.Password, err = askSecret("Password: "); err != nil {
 			return err
 		}
-		id, err := core.PasswordIdentity(pass)
-		if err != nil {
-			return err
-		}
-		ids = append(ids, id)
 	}
-	if len(plan.PQKey) > 0 {
-		var id *age.HybridIdentity
+	if len(plan.Key) > 0 {
 		if keyFiles := append(flags["i"], flags["key"]...); len(keyFiles) > 0 {
 			for _, kf := range keyFiles {
-				data, err := os.ReadFile(kf)
+				id, err := loadKeyFile(kf)
 				if err != nil {
 					return err
 				}
-				pass := ""
-				if core.IdentityFileIsSealed(data) {
-					if pass, err = askSecret("Passphrase for " + filepath.Base(kf) + ": "); err != nil {
-						return err
-					}
-				}
-				if id, err = core.LoadIdentity(data, pass); err != nil {
-					return err
-				}
-				ids = append(ids, id)
+				opener.Identities = append(opener.Identities, id)
 			}
 		} else {
 			ks, err := core.DefaultKeyStore()
@@ -296,17 +284,18 @@ func cmdUnlock(args []string) error {
 			if err != nil {
 				return err
 			}
-			if id, err = ks.Unlock(pass); err != nil {
+			id, err := ks.Unlock(pass)
+			if err != nil {
 				return err
 			}
-			ids = append(ids, id)
+			opener.Identities = append(opener.Identities, id)
 		}
 	}
 
 	opts := core.UnlockOptions{Extract: !has(flags, "no-extract"), RemoveEncrypted: has(flags, "rm")}
 	failed := len(plan.Bad)
-	for _, p := range append(plan.Password, plan.PQKey...) {
-		res, err := core.Unlock(p, ids, opts)
+	for _, p := range append(plan.Password, plan.Key...) {
+		res, err := core.Unlock(p, opener, opts)
 		if err != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "failed   %s: %v\n", p, err)
@@ -318,6 +307,20 @@ func cmdUnlock(args []string) error {
 		return fmt.Errorf("%d of %d failed", failed, len(paths))
 	}
 	return nil
+}
+
+func loadKeyFile(path string) (*core.Identity, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	pass := ""
+	if core.IdentityFileIsSealed(data) {
+		if pass, err = askSecret("Passphrase for " + filepath.Base(path) + ": "); err != nil {
+			return nil, err
+		}
+	}
+	return core.LoadIdentity(data, pass)
 }
 
 func cmdKey(args []string) error {
@@ -342,7 +345,7 @@ func cmdKey(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "Created a post-quantum key (ML-KEM-768 + X25519) in %s\n", ks.Dir)
+		fmt.Fprintf(os.Stderr, "Created a two-layer post-quantum key (ML-KEM-1024, plus ML-KEM-768 + X25519) in %s\n", ks.Dir)
 		fmt.Fprintln(os.Stderr, "Back it up now: if you lose the key file or its passphrase, files locked to it can't be recovered.")
 		fmt.Fprintln(os.Stderr, "Your public key (share it so people can lock files only you can open):")
 		fmt.Println(pub.String())
@@ -388,7 +391,7 @@ func cmdKey(args []string) error {
 			return err
 		}
 		fmt.Fprintln(os.Stderr, "Imported. Your public key:")
-		fmt.Println(id.Recipient().String())
+		fmt.Println(id.PublicKey().String())
 	case "path":
 		fmt.Println(ks.Dir)
 	default:

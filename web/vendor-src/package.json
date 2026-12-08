@@ -1,12 +1,15 @@
 {
   "name": "postlock-vendor",
   "private": true,
-  "description": "Builds web/public/vendor/age.js from pinned npm packages. Run `npm ci && npm run build`; CI checks the output is byte-for-byte identical to the committed file.",
+  "description": "Builds web/public/vendor/pqlib.js from pinned npm packages. Run `npm ci && npm run build`; CI checks the output is byte-for-byte identical to the committed file.",
   "type": "module",
   "scripts": {
     "build": "node build.mjs"
   },
   "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.5.4",
+    "@scure/base": "2.4.0",
     "age-encryption": "0.3.1"
   },
   "devDependencies": {

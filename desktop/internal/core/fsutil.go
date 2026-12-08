@@ -77,8 +77,8 @@ func commitAutoName(tmp, dst string, auto bool) (string, error) {
 	return "", fmt.Errorf("%w: too many files named like %s", ErrExists, filepath.Base(dst))
 }
 
-// numbered turns "report.pdf.age" into "report (n).pdf.age" and
-// "photos.tar.age" into "photos (n).tar.age", so the inner extension survives.
+// numbered turns "report.pdf.plk" into "report (n).pdf.plk" and
+// "photos.tar.plk" into "photos (n).tar.plk", so the inner extension survives.
 func numbered(name string, n int) string {
 	suffix := ""
 	if strings.HasSuffix(strings.ToLower(name), Ext) {

@@ -58,7 +58,7 @@ readme() {
      unknown publisher: choose "More info", then "Run anyway".
   2. Postlock offers to add itself to your right-click menu. Then you can
      right-click files and folders and choose "Lock with Postlock", and
-     double-click .age files to unlock them.
+     double-click .plk files to unlock them.
   postlock-cli.exe is the same program for the command line (postlock-cli help).' ;;
     macos) howto='Getting started
   1. Move Postlock.app to your Applications folder.
@@ -78,8 +78,9 @@ https://github.com/YOUR_GITHUB/postlock
 
 ${howto}
 
-Your files become standard age files (.age). They also open with the
-official age tool: https://age-encryption.org
+Every file is sealed behind two independent post-quantum layers, each with
+its own keys: ML-KEM-1024 + AES-256-GCM outside, ML-KEM-768 + X25519
+(X-Wing) + ChaCha20-Poly1305 inside. Passwords use Argon2id and scrypt.
 
 Before removing originals, Postlock checks that each locked copy decrypts
 to exactly the original. Keep a backup of your key file: without it (or

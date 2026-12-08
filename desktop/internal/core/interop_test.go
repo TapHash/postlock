@@ -1,0 +1,137 @@
+package core
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"postlock/internal/plk"
+)
+
+// Cross-implementation vectors shared with the web app
+// (web/test/interop.mjs). Go writes web/test/vectors/go/, the browser code
+// writes web/test/vectors/js/, and each side must open the other's files.
+//
+//	POSTLOCK_WRITE_VECTORS=1 go test ./internal/core -run Interop   # regenerate Go vectors
+//	node web/test/interop.mjs --write                                # regenerate JS vectors
+var vectorDir = filepath.Join("..", "..", "..", "web", "test", "vectors")
+
+const vectorPassword = "interop test password 1"
+
+var vectorSizes = []int{0, 1, plk.ChunkSize, plk.ChunkSize + 1, 3*plk.ChunkSize + 5}
+
+func vectorPlain(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i % 251)
+	}
+	return b
+}
+
+func TestInteropVectors(t *testing.T) {
+	idPath := filepath.Join(vectorDir, "identity.txt")
+	write := os.Getenv("POSTLOCK_WRITE_VECTORS") == "1"
+	if write {
+		if _, err := os.Stat(idPath); err != nil {
+			id, _ := GenerateIdentity()
+			os.MkdirAll(vectorDir, 0o755)
+			os.WriteFile(idPath, []byte("# Test key for interop vectors only. Never use it for anything else.\n"+id.Text()), 0o644)
+			os.WriteFile(filepath.Join(vectorDir, "public-key.txt"), []byte(id.PublicKey().String()+"\n"), 0o644)
+		}
+	}
+	idText, err := os.ReadFile(idPath)
+	if err != nil {
+		t.Skip("no interop vectors yet")
+	}
+	id, err := ParseIdentityText(string(idText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := os.ReadFile(filepath.Join(vectorDir, "public-key.txt"))
+	if id.PublicKey().String() != strings.TrimSpace(string(pub)) {
+		t.Fatal("identity.txt and public-key.txt don't match")
+	}
+
+	if write {
+		dir := filepath.Join(vectorDir, "go")
+		os.RemoveAll(dir)
+		os.MkdirAll(dir, 0o755)
+		for _, n := range vectorSizes {
+			for _, mode := range []string{"pw", "key"} {
+				s := Secret{Password: vectorPassword}
+				if mode == "key" {
+					s = Secret{Keys: []*PublicKey{id.PublicKey()}}
+				}
+				data, err := LockBytes(vectorPlain(n), s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.plk", mode, n)), data, 0o644)
+			}
+		}
+		msg, _ := LockBytes([]byte("Hello from Go ✓"), Secret{Password: vectorPassword})
+		os.WriteFile(filepath.Join(dir, "message.txt"), []byte(plk.Armor(msg)), 0o644)
+		sealed, err := SealIdentity(id, vectorPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(dir, "sealed-identity.plk"), sealed, 0o644)
+	}
+
+	// Open everything the JavaScript implementation wrote.
+	jsDir := filepath.Join(vectorDir, "js")
+	entries, err := os.ReadDir(jsDir)
+	if err != nil {
+		t.Skip("no JavaScript vectors yet")
+	}
+	checked := 0
+	for _, e := range entries {
+		name := e.Name()
+		data, _ := os.ReadFile(filepath.Join(jsDir, name))
+		switch {
+		case name == "sealed-identity.plk":
+			got, err := LoadIdentity(data, vectorPassword)
+			if err != nil || got.PublicKey().String() != id.PublicKey().String() {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case name == "message.txt":
+			got, err := UnlockBytes(data, Opener{Password: vectorPassword})
+			if err != nil || string(got) != "Hello from the browser ✓" {
+				t.Fatalf("%s: %v %q", name, err, got)
+			}
+		case strings.HasSuffix(name, ".plk"):
+			parts := strings.SplitN(strings.TrimSuffix(name, ".plk"), "-", 2)
+			n, err := strconv.Atoi(parts[len(parts)-1])
+			if err != nil {
+				t.Fatalf("%s: unexpected vector name", name)
+			}
+			o := Opener{Password: vectorPassword}
+			if strings.HasPrefix(name, "key-") {
+				o = Opener{Identities: []*Identity{id}}
+			}
+			got, err := UnlockBytes(data, o)
+			if err != nil || !bytes.Equal(got, vectorPlain(n)) {
+				t.Fatalf("%s: %v (got %d bytes)", name, err, len(got))
+			}
+			// And the other secret must not open it.
+			other := Opener{Identities: []*Identity{id}}
+			if strings.HasPrefix(name, "key-") {
+				other = Opener{Password: vectorPassword}
+			}
+			if _, err := UnlockBytes(data, other); err == nil {
+				t.Fatalf("%s opened with the wrong kind of secret", name)
+			}
+		default:
+			continue
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("no JavaScript vectors checked")
+	}
+	t.Logf("opened %d files written by the JavaScript implementation", checked)
+}

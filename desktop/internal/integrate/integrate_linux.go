@@ -66,15 +66,15 @@ func targets() []target {
 			return "[Desktop Entry]\n# " + marker + "\nType=Application\nName=Postlock\n" +
 				"Comment=Post-quantum file encryption\nExec=" + desktopQuote(exe) + " gui %F\n" +
 				"Icon=postlock\nTerminal=false\nCategories=Utility;Security;\n" +
-				"MimeType=application/x-age-encrypted;\n"
+				"MimeType=application/x-postlock;\n"
 		}, 0o644, ""},
 		target{filepath.Join(data, "mime", "packages", "postlock.xml"), func(string) string {
 			return `<?xml version="1.0" encoding="UTF-8"?>
 <!-- ` + marker + ` -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-age-encrypted">
-    <comment>Locked file (age encrypted)</comment>
-    <glob pattern="*.age"/>
+  <mime-type type="application/x-postlock">
+    <comment>Postlock locked file</comment>
+    <glob pattern="*.plk"/>
   </mime-type>
 </mime-info>
 `
@@ -112,7 +112,7 @@ func Installed() bool {
 func InstalledMessage() string {
 	return "Done. Postlock is in your applications menu, and in your file manager's right-click menu " +
 		"(Nautilus/Files: Scripts → Lock with Postlock; Dolphin, Nemo and Caja too). " +
-		"Double-click a .age file to unlock it. You may need to log out and back in for the menu to appear."
+		"Double-click a .plk file to unlock it. You may need to log out and back in for the menu to appear."
 }
 
 // installSelf copies the running binary to ~/.local/bin/postlock.

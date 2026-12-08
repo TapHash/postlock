@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"filippo.io/age"
 	"github.com/ncruces/zenity"
 
 	"postlock/internal/core"
@@ -108,7 +107,7 @@ func mainMenu() {
 			}
 		case menuUnlock:
 			files, err := zenity.SelectFileMultiple(title,
-				zenity.FileFilters{{Name: "Locked files", Patterns: []string{"*.age"}, CaseFold: true}})
+				zenity.FileFilters{{Name: "Locked files", Patterns: []string{"*.plk"}, CaseFold: true}})
 			if err == nil && len(files) > 0 {
 				unlockFlow(files)
 			}
@@ -157,9 +156,9 @@ func firstRun() {
 
 func about() {
 	info(version.String() + "\n\n" +
-		"Post-quantum encryption for your files. Passwords use scrypt with " +
-		"ChaCha20-Poly1305; keys use hybrid ML-KEM-768 + X25519 (X-Wing). " +
-		"Files are standard age files and also open with the age tool.\n\n" +
+		"Two-layer post-quantum encryption. Outer layer: ML-KEM-1024 or Argon2id, " +
+		"with AES-256-GCM. Inner layer: X-Wing (ML-KEM-768 + X25519) or scrypt, " +
+		"with ChaCha20-Poly1305. Each layer has its own keys.\n\n" +
 		"Website: " + version.Website + "\n" +
 		"Free and open source: " + version.Repo)
 }
@@ -187,7 +186,7 @@ func lockFlow(paths []string) {
 		return
 	}
 
-	recipients, how, ok := chooseRecipients(describe(targets))
+	secret, how, ok := chooseSecret(describe(targets))
 	if !ok {
 		return
 	}
@@ -213,9 +212,9 @@ func lockFlow(paths []string) {
 		o := opts
 		o.Progress = progress
 		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-			return core.LockFolder(p, recipients, o)
+			return core.LockFolder(p, secret, o)
 		}
-		return core.LockFile(p, recipients, o)
+		return core.LockFile(p, secret, o)
 	})
 	summarize("Locked", how, results, failures, skipped)
 }
@@ -233,13 +232,13 @@ const (
 	optTheirKey = "For someone else (their public key)"
 )
 
-// chooseRecipients asks how to lock. It returns the recipients and a short
+// chooseSecret asks how to lock. It returns the secret and a short
 // description of the method for the summary.
-func chooseRecipients(what string) ([]age.Recipient, string, bool) {
+func chooseSecret(what string) (core.Secret, string, bool) {
 	ks, err := core.DefaultKeyStore()
 	if err != nil {
 		showErr(err)
-		return nil, "", false
+		return core.Secret{}, "", false
 	}
 	myKey := optMyKey
 	if !ks.Exists() {
@@ -247,51 +246,47 @@ func chooseRecipients(what string) ([]age.Recipient, string, bool) {
 	}
 	choice, err := zenity.List(
 		"How should "+what+" be locked?\n\n"+
-			"• Password: anyone with the password can unlock. Quantum-resistant (symmetric encryption).\n"+
-			"• My key: only you, with your key file and its passphrase. Hybrid ML-KEM-768 + X25519.\n"+
-			"• Someone else: only the owner of that public key can unlock.",
+			"• Password: anyone with the password can unlock. Argon2id + scrypt, AES-256 + ChaCha20.\n"+
+			"• My key: only you, with your key file and its passphrase. ML-KEM-1024 + X-Wing.\n"+
+			"• Someone else: only the owner of that public key can unlock.\n\n"+
+			"Every file gets two independent post-quantum layers.",
 		[]string{optPassword, myKey, optTheirKey}, title,
 		zenity.OKLabel("Continue"), zenity.Height(360), zenity.Width(560), zenity.DisallowEmpty())
 	if err != nil {
-		return nil, "", false
+		return core.Secret{}, "", false
 	}
 	switch choice {
 	case optPassword:
 		pass, ok := askNewPassword("Choose a password to lock " + what + ".")
 		if !ok {
-			return nil, "", false
+			return core.Secret{}, "", false
 		}
-		r, err := core.PasswordRecipient(pass)
-		if err != nil {
-			showErr(err)
-			return nil, "", false
-		}
-		return []age.Recipient{r}, "with your password", true
+		return core.Secret{Password: pass}, "with your password", true
 	case optTheirKey:
 		for {
-			s, err := zenity.Entry("Paste their Postlock public key (it starts with age1pq1…):", title, zenity.Width(560))
+			s, err := zenity.Entry("Paste their Postlock public key (it starts with plk1…):", title, zenity.Width(560))
 			if err != nil {
-				return nil, "", false
+				return core.Secret{}, "", false
 			}
-			r, err := core.ParsePublicKey(s)
+			pk, err := core.ParsePublicKey(s)
 			if err != nil {
 				showErr(err)
 				continue
 			}
-			return []age.Recipient{r}, "for " + shortKey(r.String()), true
+			return core.Secret{Keys: []*core.PublicKey{pk}}, "for " + shortKey(pk.String()), true
 		}
 	default: // my key
 		if !ks.Exists() {
 			if !createKeyFlow(ks) {
-				return nil, "", false
+				return core.Secret{}, "", false
 			}
 		}
 		pub, err := ks.PublicKey()
 		if err != nil {
 			showErr(err)
-			return nil, "", false
+			return core.Secret{}, "", false
 		}
-		return []age.Recipient{pub}, "with your post-quantum key", true
+		return core.Secret{Keys: []*core.PublicKey{pub}}, "with your post-quantum key", true
 	}
 }
 
@@ -344,27 +339,26 @@ func unlockFlow(paths []string) {
 	for p, e := range plan.Bad {
 		skipped = append(skipped, filepath.Base(p)+": "+e.Error())
 	}
-	var ids []age.Identity
+	var opener core.Opener
 
-	if len(plan.PQKey) > 0 {
-		id, ok := unlockMyKey(len(plan.PQKey))
+	if len(plan.Key) > 0 {
+		id, ok := unlockMyKey(len(plan.Key))
 		if !ok {
 			return
 		}
 		if id != nil {
-			ids = append(ids, id)
+			opener.Identities = append(opener.Identities, id)
 		}
 	}
-	var passID age.Identity
 	if len(plan.Password) > 0 {
 		p, err := zenity.Entry(fmt.Sprintf("Enter the password for %s.", describe(plan.Password)), title, zenity.HideText())
 		if err != nil {
 			return
 		}
-		passID, _ = core.PasswordIdentity(p)
+		opener.Password = p
 	}
 
-	todo := append(append([]string{}, plan.Password...), plan.PQKey...)
+	todo := append(append([]string{}, plan.Password...), plan.Key...)
 	if len(todo) == 0 {
 		if len(skipped) > 0 {
 			summarize("Unlocked", "", nil, nil, skipped)
@@ -375,14 +369,11 @@ func unlockFlow(paths []string) {
 	var results []core.Result
 	var failures []failure
 	for len(todo) > 0 {
-		all := append([]age.Identity{}, ids...)
-		if passID != nil {
-			all = append(all, passID)
-		}
+		current := opener
 		res, fails := runBatch("Unlocking", todo, func(p string, progress func(int64, int64)) (core.Result, error) {
 			o := opts
 			o.Progress = progress
-			return core.Unlock(p, all, o)
+			return core.Unlock(p, current, o)
 		})
 		results = append(results, res...)
 		todo = nil
@@ -406,7 +397,7 @@ func unlockFlow(paths []string) {
 			}
 			break
 		}
-		passID, _ = core.PasswordIdentity(p)
+		opener = core.Opener{Password: p}
 		todo = pwWrong
 	}
 	summarize("Unlocked", "", results, failures, skipped)
@@ -415,7 +406,7 @@ func unlockFlow(paths []string) {
 // unlockMyKey asks for the key passphrase. If the user has no key here, it
 // offers to open a key file instead. A nil identity with ok=true means
 // "continue without a key" (key files will then fail with a clear error).
-func unlockMyKey(n int) (*age.HybridIdentity, bool) {
+func unlockMyKey(n int) (*core.Identity, bool) {
 	ks, err := core.DefaultKeyStore()
 	if err != nil {
 		showErr(err)
@@ -485,7 +476,7 @@ func keyMenu() {
 	if !ks.Exists() {
 		err := zenity.Question("You don't have a post-quantum key yet.\n\n"+
 			"A key lets you lock files without typing a password each time, and lets other people lock files that only you can open. "+
-			"It uses hybrid ML-KEM-768 + X25519 encryption.",
+			"It's two independent post-quantum key pairs: ML-KEM-1024, plus ML-KEM-768 + X25519.",
 			title, zenity.OKLabel("Create my key"), zenity.ExtraButton("Use an existing key file…"), zenity.CancelLabel("Back"))
 		switch {
 		case err == nil:
@@ -518,7 +509,7 @@ func keyMenu() {
 		case backup:
 			backupFlow(ks)
 		case where:
-			info("Your key is stored in:\n" + ks.Dir + "\n\nidentity.age is your private key, protected by your key passphrase. public-key.txt is your public key.\n\nKeep a backup somewhere else (USB stick, password manager). If you lose the key or its passphrase, files locked to it can't be recovered.")
+			info("Your key is stored in:\n" + ks.Dir + "\n\nidentity.plk is your private key, protected by your key passphrase. public-key.txt is your public key.\n\nKeep a backup somewhere else (USB stick, password manager). If you lose the key or its passphrase, files locked to it can't be recovered.")
 		}
 	}
 }
@@ -528,7 +519,7 @@ func createKeyFlow(ks core.KeyStore) bool {
 	if !ok {
 		return false
 	}
-	var pub *age.HybridRecipient
+	var pub *core.PublicKey
 	var err error
 	done := make(chan struct{})
 	go func() { pub, err = ks.Create(pass); close(done) }()
@@ -579,12 +570,12 @@ func importKeyFlow(ks core.KeyStore) {
 		showErr(err)
 		return
 	}
-	info("Key imported. Your public key is " + shortKey(id.Recipient().String()) + ".")
+	info("Key imported. Your public key is " + shortKey(id.PublicKey().String()) + ".")
 }
 
 func backupFlow(ks core.KeyStore) {
 	home, _ := os.UserHomeDir()
-	dst, err := zenity.SelectFileSave(title, zenity.Filename(filepath.Join(home, "postlock-key-backup.age")), zenity.ConfirmOverwrite())
+	dst, err := zenity.SelectFileSave(title, zenity.Filename(filepath.Join(home, "postlock-key-backup.plk")), zenity.ConfirmOverwrite())
 	if err != nil {
 		return
 	}

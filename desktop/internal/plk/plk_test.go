@@ -1,0 +1,242 @@
+package plk
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"io"
+	"testing"
+)
+
+func fastPassword(pw string) *PasswordRecipient {
+	r := NewPasswordRecipient(pw)
+	r.SetParams(64, 1, 1) // tiny for tests; real files use 256 MiB
+	return r
+}
+
+func seal(t *testing.T, data []byte, rs ...Recipient) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, fk, err := Encrypt(&buf, rs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(fk)
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func open(data []byte, ids ...Identity) ([]byte, error) {
+	r, err := Decrypt(bytes.NewReader(data), ids...)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
+}
+
+func rnd(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
+}
+
+// Sizes around chunk boundaries are where STREAM bugs hide.
+var sizes = []int{0, 1, 15, 16, 17, ChunkSize - 1, ChunkSize, ChunkSize + 1, 2*ChunkSize - 1, 2 * ChunkSize, 3*ChunkSize + 7}
+
+func TestPasswordRoundTrip(t *testing.T) {
+	for _, n := range sizes {
+		data := rnd(n)
+		ct := seal(t, data, fastPassword("correct horse"))
+		got, err := open(ct, NewPasswordIdentity("correct horse"))
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("size %d: %v", n, err)
+		}
+		if _, err := open(ct, NewPasswordIdentity("wrong horse!!")); !errors.Is(err, ErrWrongSecret) {
+			t.Fatalf("size %d: wrong password: %v", n, err)
+		}
+	}
+}
+
+func TestKEMRoundTripAndMultipleRecipients(t *testing.T) {
+	a, _ := GenerateKEMIdentity()
+	b, _ := GenerateKEMIdentity()
+	c, _ := GenerateKEMIdentity()
+	for _, n := range sizes {
+		data := rnd(n)
+		ct := seal(t, data, a.Recipient(), b.Recipient())
+		for _, id := range []*KEMIdentity{a, b} {
+			got, err := open(ct, id)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("size %d: %v", n, err)
+			}
+		}
+		if _, err := open(ct, c); !errors.Is(err, ErrWrongSecret) {
+			t.Fatalf("stranger opened the file: %v", err)
+		}
+		if _, err := open(ct, NewPasswordIdentity("x")); !errors.Is(err, ErrWrongSecret) {
+			t.Fatalf("password opened a key file: %v", err)
+		}
+	}
+}
+
+func TestSeedRestoresKey(t *testing.T) {
+	a, _ := GenerateKEMIdentity()
+	b, err := NewKEMIdentity(a.Seed())
+	if err != nil || !bytes.Equal(a.Recipient().Bytes(), b.Recipient().Bytes()) {
+		t.Fatal("seed doesn't restore the same key")
+	}
+	ct := seal(t, []byte("hi"), a.Recipient())
+	if got, err := open(ct, b); err != nil || string(got) != "hi" {
+		t.Fatal(err)
+	}
+}
+
+func TestEveryByteIsAuthenticated(t *testing.T) {
+	id, _ := GenerateKEMIdentity()
+	data := rnd(2*ChunkSize + 100)
+	ct := seal(t, data, id.Recipient())
+	// Flip one bit at a selection of offsets across header, MAC, salt and chunks.
+	for off := 0; off < len(ct); off += 997 {
+		bad := bytes.Clone(ct)
+		bad[off] ^= 0x01
+		if got, err := open(bad, id); err == nil {
+			t.Fatalf("modification at byte %d not detected (%d bytes out)", off, len(got))
+		}
+	}
+	// Same for password files, including the Argon2 parameters.
+	pct := seal(t, data, fastPassword("pw pw pw pw pw"))
+	for off := 0; off < 120; off++ {
+		bad := bytes.Clone(pct)
+		bad[off] ^= 0x01
+		if _, err := open(bad, NewPasswordIdentity("pw pw pw pw pw")); err == nil {
+			t.Fatalf("password header modification at byte %d not detected", off)
+		}
+	}
+}
+
+func TestTruncationAndExtensionDetected(t *testing.T) {
+	id, _ := GenerateKEMIdentity()
+	for _, n := range []int{ChunkSize, 2 * ChunkSize, 2*ChunkSize + 5} {
+		data := rnd(n)
+		ct := seal(t, data, id.Recipient())
+		for _, cut := range []int{1, tagSize, encChunk, encChunk + 1, len(ct) - 100} {
+			if cut >= len(ct) {
+				continue
+			}
+			if _, err := open(ct[:len(ct)-cut], id); err == nil {
+				t.Fatalf("size %d: truncation by %d not detected", n, cut)
+			}
+		}
+		if _, err := open(append(bytes.Clone(ct), 0), id); err == nil {
+			t.Fatalf("size %d: appended byte not detected", n)
+		}
+		if _, err := open(append(bytes.Clone(ct), ct[len(ct)-encChunk:]...), id); err == nil {
+			t.Fatalf("size %d: appended chunk not detected", n)
+		}
+	}
+}
+
+func TestChunkSwapDetected(t *testing.T) {
+	id, _ := GenerateKEMIdentity()
+	ct := seal(t, rnd(3*ChunkSize), id.Recipient())
+	start := len(ct) - 3*encChunk
+	bad := bytes.Clone(ct)
+	copy(bad[start:], ct[start+encChunk:start+2*encChunk])
+	copy(bad[start+encChunk:], ct[start:start+encChunk])
+	if _, err := open(bad, id); err == nil {
+		t.Fatal("swapped chunks not detected")
+	}
+}
+
+func TestStanzaSwapBetweenFilesDetected(t *testing.T) {
+	id, _ := GenerateKEMIdentity()
+	a := seal(t, []byte("file A"), id.Recipient())
+	b := seal(t, []byte("file B"), id.Recipient())
+	// Header of A with payload of B must not decrypt.
+	hdrLen := 10 + 1 + 1568 + 48 + 32
+	mixed := append(bytes.Clone(a[:hdrLen]), b[hdrLen:]...)
+	if _, err := open(mixed, id); err == nil {
+		t.Fatal("payload from another file accepted")
+	}
+}
+
+func TestRejectsMixingAndBadParams(t *testing.T) {
+	id, _ := GenerateKEMIdentity()
+	var buf bytes.Buffer
+	if _, _, err := Encrypt(&buf, id.Recipient(), fastPassword("pw")); err == nil {
+		t.Fatal("mixed recipients accepted")
+	}
+	if _, _, err := Encrypt(&buf, fastPassword("pw"), id.Recipient()); err == nil {
+		t.Fatal("mixed recipients accepted")
+	}
+	r := NewPasswordRecipient("pw")
+	r.SetParams(2*1024*1024, 3, 4)
+	if _, _, err := Encrypt(&buf, r); err == nil {
+		t.Fatal("excessive Argon2 memory accepted")
+	}
+	if _, err := Decrypt(bytes.NewReader([]byte("age-encryption.org/v1\n")), id); !errors.Is(err, ErrNotPostlock) {
+		t.Fatal("non-Postlock data not recognized")
+	}
+	// A hostile header asking for 4 GiB of Argon2 memory is refused before any work.
+	ct := seal(t, []byte("x"), fastPassword("pw"))
+	ct[10], ct[11], ct[12], ct[13] = 0xff, 0xff, 0xff, 0xff
+	if _, err := Decrypt(bytes.NewReader(ct), NewPasswordIdentity("pw")); err == nil {
+		t.Fatal("hostile Argon2 parameters accepted")
+	}
+}
+
+func TestFileKeyIdentityVerifies(t *testing.T) {
+	var buf bytes.Buffer
+	id, _ := GenerateKEMIdentity()
+	w, fk, err := Encrypt(&buf, id.Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte("verify me"))
+	w.Close()
+	if got, err := open(buf.Bytes(), FileKeyIdentity(fk)); err != nil || string(got) != "verify me" {
+		t.Fatal(err)
+	}
+	wrong := bytes.Clone(fk)
+	wrong[0] ^= 1
+	if _, err := open(buf.Bytes(), FileKeyIdentity(wrong)); err == nil {
+		t.Fatal("wrong file key accepted")
+	}
+}
+
+func TestArmor(t *testing.T) {
+	for _, n := range []int{0, 1, 47, 48, 49, 1000} {
+		data := rnd(n)
+		a := Armor(data)
+		got, err := Unarmor("\r\n  " + a + "  \n")
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("n=%d: %v", n, err)
+		}
+	}
+	a := Armor(rnd(100))
+	for _, bad := range []string{a[1:], a[:len(a)-3], a[:40] + "!" + a[41:]} {
+		if _, err := Unarmor(bad); err == nil {
+			t.Fatalf("accepted malformed armor %q", bad)
+		}
+	}
+}
+
+func FuzzDecrypt(f *testing.F) {
+	id, _ := GenerateKEMIdentity()
+	var buf bytes.Buffer
+	w, _, _ := Encrypt(&buf, id.Recipient())
+	w.Write([]byte("seed"))
+	w.Close()
+	f.Add(buf.Bytes())
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r, err := Decrypt(bytes.NewReader(data), id)
+		if err == nil {
+			io.ReadAll(r) // must never panic
+		}
+	})
+}

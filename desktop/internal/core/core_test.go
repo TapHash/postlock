@@ -13,28 +13,40 @@ import (
 	"testing"
 
 	"filippo.io/age"
-	"filippo.io/age/armor"
+
+	"postlock/internal/plk"
 )
 
 const testPass = "correct-horse-battery-staple"
 
-func pwRecipient(t *testing.T, pass string) []age.Recipient {
-	t.Helper()
-	r, err := age.NewScryptRecipient(pass)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.SetWorkFactor(10) // fast tests; the app uses age's default (2^18)
-	return []age.Recipient{r}
+func TestMain(m *testing.M) {
+	// Fast KDFs for tests; the app always uses Argon2id 256 MiB and scrypt 2^18.
+	argonMemKiB, argonTime, argonThreads, scryptLogN = 64, 1, 1, 10
+	os.Exit(m.Run())
 }
 
-func pwIdentity(t *testing.T, pass string) []age.Identity {
+var (
+	pw     = Secret{Password: testPass}
+	pwOpen = Opener{Password: testPass}
+)
+
+func keySecret(ids ...*Identity) Secret {
+	var s Secret
+	for _, id := range ids {
+		s.Keys = append(s.Keys, id.PublicKey())
+	}
+	return s
+}
+
+func keyOpen(ids ...*Identity) Opener { return Opener{Identities: ids} }
+
+func newID(t *testing.T) *Identity {
 	t.Helper()
-	i, err := age.NewScryptIdentity(pass)
+	id, err := GenerateIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []age.Identity{i}
+	return id
 }
 
 func writeFile(t *testing.T, p string, data []byte) {
@@ -67,42 +79,84 @@ func noTemps(t *testing.T, dir string) {
 func TestPasswordRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "report.pdf")
-	data := randBytes(3*64*1024 + 17) // several age chunks plus a partial one
+	data := randBytes(3*64*1024 + 17)
 	writeFile(t, src, data)
 
-	res, err := LockFile(src, pwRecipient(t, testPass), LockOptions{})
+	res, err := LockFile(src, pw, LockOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Dst != src+".age" || res.Removed {
+	if res.Dst != src+".plk" || res.Removed {
 		t.Fatalf("unexpected result %+v", res)
 	}
-	if _, err := os.Stat(src); err != nil {
-		t.Fatal("original should be kept by default")
+	if k, _ := Inspect(res.Dst); k != KindPassword {
+		t.Fatalf("inspect: %v", k)
 	}
-	// Unlocking next to the kept original must not overwrite it.
-	if _, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{}); !errors.Is(err, ErrExists) {
+	if _, err := Unlock(res.Dst, pwOpen, UnlockOptions{}); !errors.Is(err, ErrExists) {
 		t.Fatalf("expected ErrExists, got %v", err)
 	}
-	out, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{AutoRename: true})
+	out, err := Unlock(res.Dst, pwOpen, UnlockOptions{AutoRename: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if filepath.Base(out.Dst) != "report (1).pdf" {
 		t.Fatalf("got %s", out.Dst)
 	}
-	got, _ := os.ReadFile(out.Dst)
-	if !bytes.Equal(got, data) {
+	if got, _ := os.ReadFile(out.Dst); !bytes.Equal(got, data) {
 		t.Fatal("round trip mismatch")
 	}
 	noTemps(t, dir)
+}
+
+// The two layers are real and independent: under the outer layer is a
+// complete age file, and neither layer's key opens the other.
+func TestTwoIndependentLayers(t *testing.T) {
+	id := newID(t)
+	sealed, err := LockBytes([]byte("layered secret"), keySecret(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(sealed, []byte(plk.Magic)) {
+		t.Fatal("outer layer missing")
+	}
+	// Peel the outer layer only: the result must be an age file, not plaintext.
+	outer, err := plk.Decrypt(bytes.NewReader(sealed), id.Outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	innerFile, _ := io.ReadAll(outer)
+	if !bytes.HasPrefix(innerFile, []byte("age-encryption.org/v1\n")) || bytes.Contains(innerFile, []byte("layered secret")) {
+		t.Fatal("inner layer missing")
+	}
+	r, err := age.Decrypt(bytes.NewReader(innerFile), id.Inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(r); string(got) != "layered secret" {
+		t.Fatal("inner mismatch")
+	}
+
+	other := newID(t)
+	// Right outer key, wrong inner key: fails.
+	mixed := &Identity{Outer: id.Outer, Inner: other.Inner}
+	if _, err := UnlockBytes(sealed, keyOpen(mixed)); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("inner layer opened without its key: %v", err)
+	}
+	// Right inner key, wrong outer key: fails.
+	mixed = &Identity{Outer: other.Outer, Inner: id.Inner}
+	if _, err := UnlockBytes(sealed, keyOpen(mixed)); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("outer layer opened without its key: %v", err)
+	}
+	if got, err := UnlockBytes(sealed, keyOpen(id)); err != nil || string(got) != "layered secret" {
+		t.Fatal(err)
+	}
 }
 
 func TestRemoveOriginal(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
 	writeFile(t, src, []byte("secret"))
-	res, err := LockFile(src, pwRecipient(t, testPass), LockOptions{RemoveOriginal: true})
+	res, err := LockFile(src, pw, LockOptions{RemoveOriginal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +166,7 @@ func TestRemoveOriginal(t *testing.T) {
 	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("original still exists")
 	}
-	out, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{RemoveEncrypted: true})
+	out, err := Unlock(res.Dst, pwOpen, UnlockOptions{RemoveEncrypted: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,11 +179,11 @@ func TestWrongPasswordLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
 	writeFile(t, src, []byte("secret"))
-	res, err := LockFile(src, pwRecipient(t, testPass), LockOptions{RemoveOriginal: true})
+	res, err := LockFile(src, pw, LockOptions{RemoveOriginal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Unlock(res.Dst, pwIdentity(t, "wrong password!!"), UnlockOptions{}); !errors.Is(err, ErrWrongSecret) {
+	if _, err := Unlock(res.Dst, Opener{Password: "wrong password!!"}, UnlockOptions{}); !errors.Is(err, ErrWrongSecret) {
 		t.Fatalf("expected ErrWrongSecret, got %v", err)
 	}
 	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
@@ -138,86 +192,55 @@ func TestWrongPasswordLeavesNothing(t *testing.T) {
 	noTemps(t, dir)
 }
 
-func TestPostQuantumKeyRoundTrip(t *testing.T) {
+func TestKeyRoundTripAndMultipleRecipients(t *testing.T) {
 	dir := t.TempDir()
-	id, err := age.GenerateHybridIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	a, b, stranger := newID(t), newID(t), newID(t)
 	src := filepath.Join(dir, "photo.jpg")
 	data := randBytes(200_000)
 	writeFile(t, src, data)
-	res, err := LockFile(src, []age.Recipient{id.Recipient()}, LockOptions{RemoveOriginal: true})
+	res, err := LockFile(src, keySecret(a, b), LockOptions{RemoveOriginal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k, _ := Inspect(res.Dst); k != KindPQKey {
+	if k, _ := Inspect(res.Dst); k != KindKey {
 		t.Fatalf("inspect: got %v", k)
 	}
-	// Interop: a plain age.Decrypt (what the official age tool does) opens it.
-	f, _ := os.Open(res.Dst)
-	r, err := age.Decrypt(f, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _ := io.ReadAll(r)
-	f.Close()
-	if !bytes.Equal(got, data) {
-		t.Fatal("interop mismatch")
-	}
-	// Another key must not open it.
-	other, _ := age.GenerateHybridIdentity()
-	if _, err := Unlock(res.Dst, []age.Identity{other}, UnlockOptions{}); !errors.Is(err, ErrWrongSecret) {
+	if _, err := Unlock(res.Dst, keyOpen(stranger), UnlockOptions{}); !errors.Is(err, ErrWrongSecret) {
 		t.Fatalf("expected ErrWrongSecret, got %v", err)
 	}
-	out, err := Unlock(res.Dst, []age.Identity{id}, UnlockOptions{})
-	if err != nil {
-		t.Fatal(err)
+	if _, err := Unlock(res.Dst, pwOpen, UnlockOptions{}); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("password opened a key file: %v", err)
 	}
-	if got, _ := os.ReadFile(out.Dst); !bytes.Equal(got, data) {
-		t.Fatal("mismatch")
-	}
-}
-
-func TestRefusesClassicKeysAndMixing(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "a.txt")
-	writeFile(t, src, []byte("x"))
-	classic, _ := age.GenerateX25519Identity()
-	if _, err := LockFile(src, []age.Recipient{classic.Recipient()}, LockOptions{}); err == nil {
-		t.Fatal("classic key must be refused")
-	}
-	pq, _ := age.GenerateHybridIdentity()
-	pw := pwRecipient(t, testPass)[0]
-	// age itself refuses password + key mixing; the capture wrapper must keep that rule.
-	if _, err := LockFile(src, []age.Recipient{pq.Recipient(), pw}, LockOptions{}); err == nil {
-		t.Fatal("password mixed with key must be refused")
-	}
-	if _, err := LockFile(src, []age.Recipient{pw, pq.Recipient()}, LockOptions{}); err == nil {
-		t.Fatal("password mixed with key must be refused (password first)")
-	}
-	noTemps(t, dir)
-	if _, err := os.Stat(src + ".age"); err == nil {
-		t.Fatal("no output expected")
-	}
-}
-
-func TestMultipleRecipients(t *testing.T) {
-	dir := t.TempDir()
-	a, _ := age.GenerateHybridIdentity()
-	b, _ := age.GenerateHybridIdentity()
-	src := filepath.Join(dir, "shared.txt")
-	writeFile(t, src, []byte("for both"))
-	res, err := LockFile(src, []age.Recipient{a.Recipient(), b.Recipient()}, LockOptions{RemoveOriginal: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []age.Identity{a, b} {
-		out, err := Unlock(res.Dst, []age.Identity{id}, UnlockOptions{AutoRename: true})
+	for _, id := range []*Identity{a, b} {
+		out, err := Unlock(res.Dst, keyOpen(id), UnlockOptions{AutoRename: true})
 		if err != nil {
 			t.Fatal(err)
 		}
+		if got, _ := os.ReadFile(out.Dst); !bytes.Equal(got, data) {
+			t.Fatal("mismatch")
+		}
 		os.Remove(out.Dst)
+	}
+}
+
+func TestPasswordAndKeysCantMix(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.txt")
+	writeFile(t, src, []byte("x"))
+	s := keySecret(newID(t))
+	s.Password = testPass
+	if _, err := LockFile(src, s, LockOptions{}); err == nil {
+		t.Fatal("password mixed with key must be refused")
+	}
+	if _, err := LockFile(src, Secret{}, LockOptions{}); err == nil {
+		t.Fatal("empty secret accepted")
+	}
+	if _, err := LockFile(src, Secret{Password: "short"}, LockOptions{}); err == nil {
+		t.Fatal("weak password accepted")
+	}
+	noTemps(t, dir)
+	if _, err := os.Stat(src + ".plk"); err == nil {
+		t.Fatal("no output expected")
 	}
 }
 
@@ -225,26 +248,24 @@ func TestTamperAndTruncationDetected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.bin")
 	writeFile(t, src, randBytes(150_000))
-	res, err := LockFile(src, pwRecipient(t, testPass), LockOptions{RemoveOriginal: true})
+	res, err := LockFile(src, pw, LockOptions{RemoveOriginal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	orig, _ := os.ReadFile(res.Dst)
-
-	flipped := bytes.Clone(orig)
-	flipped[len(flipped)-100] ^= 1
-	os.WriteFile(res.Dst, flipped, 0o600)
-	if _, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{}); err == nil {
-		t.Fatal("tampering not detected")
+	for _, off := range []int{20, 100, len(orig) / 2, len(orig) - 100} {
+		flipped := bytes.Clone(orig)
+		flipped[off] ^= 1
+		os.WriteFile(res.Dst, flipped, 0o600)
+		if _, err := Unlock(res.Dst, pwOpen, UnlockOptions{}); err == nil {
+			t.Fatalf("tampering at %d not detected", off)
+		}
 	}
-	os.WriteFile(res.Dst, orig[:len(orig)-1000], 0o600)
-	if _, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{}); err == nil {
-		t.Fatal("truncation not detected")
-	}
-	// Truncation exactly at a chunk boundary must also fail.
-	os.WriteFile(res.Dst, orig[:len(orig)-(150_000-2*64*1024)-16], 0o600)
-	if _, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{}); err == nil {
-		t.Fatal("chunk-boundary truncation not detected")
+	for _, cut := range []int{1, 1000, 64*1024 + 16} {
+		os.WriteFile(res.Dst, orig[:len(orig)-cut], 0o600)
+		if _, err := Unlock(res.Dst, pwOpen, UnlockOptions{}); err == nil {
+			t.Fatalf("truncation by %d not detected", cut)
+		}
 	}
 	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("no plaintext may be left after a failed unlock")
@@ -254,23 +275,33 @@ func TestTamperAndTruncationDetected(t *testing.T) {
 
 func TestArmoredInput(t *testing.T) {
 	dir := t.TempDir()
-	var buf bytes.Buffer
-	aw := armor.NewWriter(&buf)
-	w, _ := age.Encrypt(aw, pwRecipient(t, testPass)...)
-	w.Write([]byte("armored hello"))
-	w.Close()
-	aw.Close()
-	p := filepath.Join(dir, "msg.txt.age")
-	writeFile(t, p, append([]byte("\n  "), buf.Bytes()...))
+	sealed, err := LockBytes([]byte("armored hello"), pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "msg.txt.plk")
+	writeFile(t, p, []byte("\n  "+plk.Armor(sealed)))
 	if k, _ := Inspect(p); k != KindPassword {
 		t.Fatalf("inspect: %v", k)
 	}
-	out, err := Unlock(p, pwIdentity(t, testPass), UnlockOptions{})
+	out, err := Unlock(p, pwOpen, UnlockOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(out.Dst); string(got) != "armored hello" {
 		t.Fatal("mismatch")
+	}
+}
+
+func TestNotLocked(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "plain.plk")
+	writeFile(t, p, []byte("just text"))
+	if k, _ := Inspect(p); k != KindNotLocked {
+		t.Fatal("plain file reported as locked")
+	}
+	if _, err := Unlock(p, pwOpen, UnlockOptions{}); !errors.Is(err, ErrNotLocked) {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -291,8 +322,8 @@ func TestFolderRoundTrip(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		os.Symlink("/etc/passwd", filepath.Join(dir, "link"))
 	}
-
-	res, err := LockFolder(dir, pwRecipient(t, testPass), LockOptions{RemoveOriginal: true})
+	id := newID(t)
+	res, err := LockFolder(dir, keySecret(id), LockOptions{RemoveOriginal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,8 +342,7 @@ func TestFolderRoundTrip(t *testing.T) {
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("folder should be gone")
 	}
-
-	out, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{Extract: true})
+	out, err := Unlock(res.Dst, keyOpen(id), UnlockOptions{Extract: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +358,7 @@ func TestFolderRoundTrip(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, "emptydir")); err != nil || !fi.IsDir() {
 		t.Fatal("empty dir lost")
 	}
-	// Second extraction goes to "Taxes 2026 (1)".
-	out2, err := Unlock(res.Dst, pwIdentity(t, testPass), UnlockOptions{Extract: true})
+	out2, err := Unlock(res.Dst, keyOpen(id), UnlockOptions{Extract: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,8 +368,8 @@ func TestFolderRoundTrip(t *testing.T) {
 	noTemps(t, base)
 }
 
-// encryptTar builds an age file containing a hand-crafted tar archive.
-func encryptTar(t *testing.T, p string, entries []tar.Header, body string) {
+// lockTar builds a two-layer file containing a hand-crafted tar archive.
+func lockTar(t *testing.T, p string, entries []tar.Header, body string) {
 	t.Helper()
 	var tb bytes.Buffer
 	tw := tar.NewWriter(&tb)
@@ -357,11 +386,11 @@ func encryptTar(t *testing.T, p string, entries []tar.Header, body string) {
 		}
 	}
 	tw.Close()
-	f, _ := os.Create(p)
-	w, _ := age.Encrypt(f, pwRecipient(t, testPass)...)
-	w.Write(tb.Bytes())
-	w.Close()
-	f.Close()
+	sealed, err := LockBytes(tb.Bytes(), pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, p, sealed)
 }
 
 func TestMaliciousArchivesRejected(t *testing.T) {
@@ -378,9 +407,9 @@ func TestMaliciousArchivesRejected(t *testing.T) {
 			base := t.TempDir()
 			work := filepath.Join(base, "work")
 			os.Mkdir(work, 0o755)
-			p := filepath.Join(work, "x.tar.age")
-			encryptTar(t, p, entries, "pwned")
-			if _, err := Unlock(p, pwIdentity(t, testPass), UnlockOptions{Extract: true}); err == nil {
+			p := filepath.Join(work, "x.tar.plk")
+			lockTar(t, p, entries, "pwned")
+			if _, err := Unlock(p, pwOpen, UnlockOptions{Extract: true}); err == nil {
 				t.Fatal("malicious archive accepted")
 			}
 			if _, err := os.Stat(filepath.Join(base, "evil.txt")); err == nil {
@@ -400,9 +429,9 @@ func TestBackslashNameStaysInside(t *testing.T) {
 	base := t.TempDir()
 	work := filepath.Join(base, "work")
 	os.Mkdir(work, 0o755)
-	p := filepath.Join(work, "x.tar.age")
-	encryptTar(t, p, []tar.Header{{Name: `x/..\evil.txt`, Typeflag: tar.TypeReg, Mode: 0o644}}, "ok")
-	res, err := Unlock(p, pwIdentity(t, testPass), UnlockOptions{Extract: true})
+	p := filepath.Join(work, "x.tar.plk")
+	lockTar(t, p, []tar.Header{{Name: `x/..\evil.txt`, Typeflag: tar.TypeReg, Mode: 0o644}}, "ok")
+	res, err := Unlock(p, pwOpen, UnlockOptions{Extract: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,20 +452,69 @@ func TestSymlinkInArchiveIsNotFollowed(t *testing.T) {
 	os.Mkdir(outside, 0o755)
 	work := filepath.Join(base, "work")
 	os.Mkdir(work, 0o755)
-	p := filepath.Join(work, "x.tar.age")
-	encryptTar(t, p, []tar.Header{
+	p := filepath.Join(work, "x.tar.plk")
+	lockTar(t, p, []tar.Header{
 		{Name: "x/link", Typeflag: tar.TypeSymlink, Linkname: outside},
 		{Name: "x/link/evil.txt", Typeflag: tar.TypeReg, Mode: 0o644},
 	}, "pwned")
-	res, err := Unlock(p, pwIdentity(t, testPass), UnlockOptions{Extract: true})
+	res, err := Unlock(p, pwOpen, UnlockOptions{Extract: true})
 	if err == nil {
-		// Symlink skipped, so "link" became a plain folder inside x.
 		if fi, err := os.Lstat(filepath.Join(res.Dst, "link")); err != nil || !fi.IsDir() {
 			t.Fatal("expected a real directory")
 		}
 	}
 	if _, err := os.Stat(filepath.Join(outside, "evil.txt")); err == nil {
 		t.Fatal("wrote through a symlink")
+	}
+}
+
+func TestPublicKeyEncoding(t *testing.T) {
+	id := newID(t)
+	s := id.PublicKey().String()
+	if !strings.HasPrefix(s, "plk1") {
+		t.Fatal(s[:10])
+	}
+	got, err := ParsePublicKey("  " + s + "\n")
+	if err != nil || got.String() != s {
+		t.Fatalf("round trip: %v", err)
+	}
+	// Any single-character change or truncation is caught by the checksum.
+	for _, bad := range []string{s[:len(s)-1], s[:len(s)/2], s[:100] + flip(s[100]) + s[101:], s[:len(s)-3] + flip(s[len(s)-3]) + s[len(s)-2:]} {
+		if _, err := ParsePublicKey(bad); err == nil {
+			t.Fatal("damaged public key accepted")
+		}
+	}
+	classic, _ := age.GenerateX25519Identity()
+	hybrid, _ := age.GenerateHybridIdentity()
+	for _, bad := range []string{classic.Recipient().String(), hybrid.Recipient().String(), classic.String(), "ssh-ed25519 AAAA"} {
+		if _, err := ParsePublicKey(bad); err == nil {
+			t.Fatalf("accepted %q", bad[:12])
+		}
+	}
+}
+
+func flip(c byte) string {
+	if c == 'A' {
+		return "B"
+	}
+	return "A"
+}
+
+func TestIdentityText(t *testing.T) {
+	id := newID(t)
+	got, err := ParseIdentityText("# comment\n" + id.Text())
+	if err != nil || got.PublicKey().String() != id.PublicKey().String() {
+		t.Fatalf("round trip: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(id.Text()), "\n")
+	for _, partial := range []string{lines[0], lines[1]} {
+		if _, err := ParseIdentityText(partial); err == nil {
+			t.Fatal("a key file needs both secret keys")
+		}
+	}
+	damaged := strings.Replace(id.Text(), lines[1], lines[1][:len(lines[1])-2]+"AA", 1)
+	if _, err := ParseIdentityText(damaged); err == nil {
+		t.Fatal("damaged secret key accepted")
 	}
 }
 
@@ -449,9 +527,6 @@ func TestKeyStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(pub.String(), "age1pq1") {
-		t.Fatal("not a post-quantum key")
-	}
 	if _, err := ks.Create(testPass); !errors.Is(err, ErrExists) {
 		t.Fatal("must not overwrite an existing key")
 	}
@@ -463,7 +538,7 @@ func TestKeyStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, _ := ks.PublicKey()
-	if id.Recipient().String() != pub.String() || stored.String() != pub.String() {
+	if id.PublicKey().String() != pub.String() || stored.String() != pub.String() {
 		t.Fatal("key mismatch")
 	}
 	if runtime.GOOS != "windows" {
@@ -472,59 +547,39 @@ func TestKeyStore(t *testing.T) {
 			t.Fatalf("identity perms %v", fi.Mode().Perm())
 		}
 	}
-	// The key file is a standard passphrase-protected age identity file.
 	data, _ := os.ReadFile(ks.IdentityPath())
-	sid, _ := age.NewScryptIdentity(testPass)
-	r, err := age.Decrypt(armor.NewReader(bytes.NewReader(data)), sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids, err := age.ParseIdentities(r)
-	if err != nil || len(ids) != 1 {
-		t.Fatalf("age can't parse the identity file: %v", err)
+	if !plk.IsArmored(data) || bytes.Contains(data, []byte("SECRET-KEY")) {
+		t.Fatal("key file must be locked")
 	}
 
-	// Locking the key folder (or a folder containing it) is refused.
 	protected := LockOptions{Protected: []string{ks.Dir}}
-	if _, err := LockFile(ks.IdentityPath(), pwRecipient(t, testPass), protected); err == nil {
+	if _, err := LockFile(ks.IdentityPath(), pw, protected); err == nil {
 		t.Fatal("locked the key file")
 	}
-	if _, err := LockFolder(filepath.Dir(ks.Dir), pwRecipient(t, testPass), protected); err == nil {
+	if _, err := LockFolder(filepath.Dir(ks.Dir), pw, protected); err == nil {
 		t.Fatal("locked a folder containing the key")
 	}
 
-	// Backup refuses to overwrite.
-	bk := filepath.Join(t.TempDir(), "backup.age")
+	bk := filepath.Join(t.TempDir(), "backup.plk")
 	if err := ks.Backup(bk); err != nil {
 		t.Fatal(err)
 	}
 	if err := ks.Backup(bk); !errors.Is(err, ErrExists) {
 		t.Fatal("backup overwrote a file")
 	}
+	restored, err := LoadIdentity(mustRead(t, bk), testPass)
+	if err != nil || restored.PublicKey().String() != pub.String() {
+		t.Fatal("backup doesn't restore the key")
+	}
 }
 
-func TestLoadIdentityFormats(t *testing.T) {
-	id, _ := age.GenerateHybridIdentity()
-	plain := []byte("# comment\n" + id.String() + "\n")
-	got, err := LoadIdentity(plain, "")
-	if err != nil || got.String() != id.String() {
-		t.Fatalf("plain: %v", err)
-	}
-	sealed, err := SealIdentity(plain, testPass)
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadIdentity(sealed, "nope nope nope"); err == nil {
-		t.Fatal("wrong passphrase")
-	}
-	got, err = LoadIdentity(sealed, testPass)
-	if err != nil || got.String() != id.String() {
-		t.Fatalf("sealed: %v", err)
-	}
-	classic, _ := age.GenerateX25519Identity()
-	if _, err := LoadIdentity([]byte(classic.String()), ""); err == nil {
-		t.Fatal("classic key accepted")
-	}
+	return b
 }
 
 func TestPasswords(t *testing.T) {
@@ -547,8 +602,8 @@ func TestPasswords(t *testing.T) {
 
 func TestNumbered(t *testing.T) {
 	for in, want := range map[string]string{
-		"report.pdf.age": "report (2).pdf.age",
-		"photos.tar.age": "photos (2).tar.age",
+		"report.pdf.plk": "report (2).pdf.plk",
+		"photos.tar.plk": "photos (2).tar.plk",
 		"notes":          "notes (2)",
 		".bashrc":        ".bashrc (2)",
 		"a.b.c":          "a.b (2).c",
@@ -561,12 +616,19 @@ func TestNumbered(t *testing.T) {
 
 func TestRefusesAlreadyLockedAndNonRegular(t *testing.T) {
 	dir := t.TempDir()
-	p := filepath.Join(dir, "x.age")
+	p := filepath.Join(dir, "x.plk")
 	writeFile(t, p, []byte("x"))
-	if _, err := LockFile(p, pwRecipient(t, testPass), LockOptions{}); err == nil {
+	if _, err := LockFile(p, pw, LockOptions{}); err == nil {
 		t.Fatal("double-locking should be refused")
 	}
-	if _, err := LockFile(dir, pwRecipient(t, testPass), LockOptions{}); err == nil {
+	if _, err := LockFile(dir, pw, LockOptions{}); err == nil {
 		t.Fatal("folder passed to LockFile")
+	}
+}
+
+// The real (slow) parameters must be what the app uses.
+func TestDefaultsAreStrong(t *testing.T) {
+	if plk.DefaultArgonMemoryKiB < 256*1024 || plk.DefaultArgonTime < 3 {
+		t.Fatal("Argon2id defaults weakened")
 	}
 }

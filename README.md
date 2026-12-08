@@ -1,101 +1,73 @@
 # Postlock
 
-**Post-quantum encryption for everyday files.** Lock files, folders and messages so they stay
-private even against future quantum computers. Free, open source, and everything happens on
-your own device.
+**Two-layer post-quantum encryption for everyday files.** Lock files, folders and messages so
+they stay private even against future quantum computers. Free, open source, and everything
+happens on your own device.
 
+- **Two independent layers** on every file, each with its own keys: ML-KEM-1024 + AES-256-GCM
+  outside, X-Wing (ML-KEM-768 + X25519) + ChaCha20-Poly1305 inside. Passwords go through
+  Argon2id and scrypt. An attacker has to break both layers.
 - **Web app**: lock and unlock text and files in the browser. Nothing is uploaded; the page's
   Content Security Policy forbids it from opening any network connection.
 - **Desktop app** (Windows, macOS, Linux): right-click any file or folder to lock it,
-  double-click a `.age` file to unlock it. Verifies every locked file before reporting success.
-- **No lock-in**: Postlock files are standard [age](https://age-encryption.org) files. The
-  official `age` tool opens them, and Postlock opens files made with `age`.
+  double-click a `.plk` file to unlock it. Verifies every locked file before reporting success.
+- **Open format**: fully specified in [docs/FORMAT.md](docs/FORMAT.md); the Go and JavaScript
+  implementations are tested against each other byte for byte.
 
 ## How it's built
 
-Postlock does not implement cryptography. It uses the age file format through its reference
-implementations, and spends its own code on the things that actually lose people's data:
-file handling, verification, key storage and clear dialogs.
-
-| | Password mode | Key mode |
+| | Outer layer (PLK1) | Inner layer (age v1) |
 |---|---|---|
-| Key wrapping | scrypt (N=2^18, r=8, p=1) + ChaCha20-Poly1305 | X-Wing: ML-KEM-768 (FIPS 203) + X25519 hybrid KEM, via HPKE |
-| Payload | ChaCha20-Poly1305 in 64 KiB chunks (STREAM), key from HKDF-SHA-256 | same |
-| Post-quantum? | Yes: symmetric only | Yes: secure if either ML-KEM-768 or X25519 holds |
-| Desktop library | [`filippo.io/age`](https://github.com/FiloSottile/age) v1.4.0 | same |
-| Browser library | [`age-encryption`](https://github.com/FiloSottile/typage) 0.3.1 (noble) | same |
+| Key mode | ML-KEM-1024 (FIPS 203) | X-Wing: ML-KEM-768 + X25519 |
+| Password mode | Argon2id (256 MiB, t=3, p=4) | scrypt (N=2^18) |
+| File key | 256-bit | 128-bit |
+| Payload | AES-256-GCM, 64 KiB STREAM | ChaCha20-Poly1305, 64 KiB STREAM |
+| Desktop | Go stdlib + x/crypto/argon2 | `filippo.io/age` v1.4.0 |
+| Browser | noble + WebCrypto | `age-encryption` 0.3.1 |
 
-Classic (non-post-quantum) age keys are refused on purpose. See [SECURITY.md](SECURITY.md) for
-the threat model, the safety measures and the known limitations.
+No primitive is implemented here; Postlock combines standard ones. See
+[SECURITY.md](SECURITY.md) for the threat model, safety measures, audit status and limits.
 
 ## Repository layout
 
 ```
 desktop/            Go desktop app and CLI
   cmd/postlock/     entry point (dialogs + command line)
-  internal/core/    locking, unlocking, verification, key storage (+ tests)
+  internal/plk/     outer layer: PLK1 format (ML-KEM-1024 / Argon2id, AES-256-GCM)
+  internal/core/    two-layer locking, verification, keys, folders (+ tests, interop vectors)
   internal/gui/     native dialogs (github.com/ncruces/zenity)
   internal/integrate/  right-click menu integration (Windows registry, Linux file managers)
   scripts/build-release.sh   reproducible release archives
+server.mjs          website server for Render (npm start), Node built-ins only
+package.json        npm install / npm start / npm run dev / npm test (no dependencies)
 web/
   public/           the website, served as-is (no build step)
+  headers.mjs       security headers (CSP etc.) sent by server.mjs
     index.html      landing page
     app.html        web app
-    vendor/age.js   age-encryption bundle (rebuilt and diffed in CI)
-  vendor-src/       pinned npm sources for vendor/age.js
-  serve.mjs         local preview with the production security headers
+    assets/plk.js   the two-layer format in JavaScript
+    vendor/pqlib.js noble + age-encryption bundle (rebuilt and diffed in CI)
+  vendor-src/       pinned npm sources for vendor/pqlib.js
+  test/             Go <-> JavaScript interop vectors and test runner
   check-site.mjs    CI check: no inline code, no remote resources
-render.yaml         Render static site + security headers
+docs/FORMAT.md      byte-level format specification
+docs/GITHUB_SETUP.md  step-by-step secure GitHub + Render setup
+render.yaml         Render web service (npm install, npm start)
 .github/workflows/  CI (tests on Windows, macOS, Linux) and signed releases
 ```
 
 ## Getting started
 
-### 1. Put your GitHub name in the links
+Follow **[docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md)**: push from VS Code, lock down the
+GitHub repository, deploy on Render with `npm install` / `npm start`, and publish releases.
 
-The site and READMEs point at `YOUR_GITHUB/postlock`. Replace it once:
-
-```sh
-./scripts/set-repo.sh your-github-name/postlock https://postlock.onrender.com
-```
-
-(Use your real Render URL as the second argument, or your custom domain.)
-
-### 2. Push to GitHub
+Run the website locally:
 
 ```sh
-git init && git add -A && git commit -m "Postlock"
-git branch -M main
-git remote add origin git@github.com:your-github-name/postlock.git
-git push -u origin main
+npm install     # installs nothing: there are no dependencies
+npm run dev     # http://localhost:8080
+npm test        # server, page-safety and browser<->desktop interop tests
 ```
-
-Then, in the repository settings:
-- **Security → Private vulnerability reporting**: enable it (SECURITY.md points there).
-- **Branches**: protect `main` and require the CI checks to pass.
-
-### 3. Deploy the website on Render
-
-Render dashboard → **New → Blueprint** → choose the repository. `render.yaml` creates a static
-site that serves `web/public` exactly as committed, with a strict Content Security Policy,
-HSTS and the other security headers. There is no server code and no build step.
-
-Preview locally with the same headers:
-
-```sh
-node web/serve.mjs      # http://localhost:8080
-```
-
-### 4. Publish the desktop app
-
-```sh
-git tag v1.0.0 && git push origin v1.0.0
-```
-
-The Release workflow runs the tests, builds Windows/macOS/Linux archives, writes
-`SHA256SUMS`, signs build provenance with GitHub's attestation service, and creates the
-GitHub release. The website's download buttons link to `releases/latest/download/…`, so they
-pick up each new release automatically.
 
 ## Building from source
 
@@ -114,10 +86,11 @@ Release archives (reproducible for a given commit and `SOURCE_DATE_EPOCH`):
 ./scripts/build-release.sh v1.0.0 dist linux-amd64 windows-amd64 darwin-arm64
 ```
 
-The web app's crypto bundle:
+The web app's crypto bundle and the cross-implementation tests:
 
 ```sh
-cd web/vendor-src && npm ci && npm run build   # rewrites web/public/vendor/age.js
+cd web/vendor-src && npm ci && npm run build   # rewrites web/public/vendor/pqlib.js
+node web/test/interop.mjs                      # browser code vs. files written by Go
 ```
 
 ## Command line
@@ -125,8 +98,8 @@ cd web/vendor-src && npm ci && npm run build   # rewrites web/public/vendor/age.
 ```
 postlock lock report.pdf                 # asks for a password
 postlock lock --me Photos/               # lock a folder to your own post-quantum key
-postlock lock -r age1pq1… contract.pdf   # lock for someone else
-postlock unlock report.pdf.age
+postlock lock -r plk1… contract.pdf      # lock for someone else
+postlock unlock report.pdf.plk
 postlock key new | show | backup FILE | import FILE
 postlock install                         # right-click menu (Windows, Linux)
 ```
@@ -135,6 +108,7 @@ On Windows, `postlock.exe` is the windowed app and `postlock-cli.exe` the comman
 
 ## License
 
-MIT. Postlock builds on age by Filippo Valsorda and the age authors (BSD-3-Clause), the noble
-cryptography libraries by Paul Miller (MIT), zenity dialogs by Nuno Cruces (MIT) and the
-Archivo typeface (SIL Open Font License). Release archives include every third-party license.
+MIT. Postlock builds on age by Filippo Valsorda and the age authors (BSD-3-Clause), the Go
+standard library, the noble cryptography libraries by Paul Miller (MIT), zenity dialogs by
+Nuno Cruces (MIT) and the Archivo typeface (SIL Open Font License). Release archives include
+every third-party license.

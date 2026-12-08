@@ -86,3 +86,7 @@ jobs:
         run: git diff --exit-code -- web/public/vendor
       - name: No inline scripts, styles or handlers (the CSP would block them)
         run: node web/check-site.mjs
+      - name: Browser code opens files written by the Go code (and rejects tampering)
+        run: node web/test/interop.mjs
+      - name: Website server serves only web/public, with the security headers
+        run: node web/test/server.mjs

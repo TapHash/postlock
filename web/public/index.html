@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Postlock: post-quantum encryption for your files</title>
-  <meta name="description" content="Lock files, folders and messages with post-quantum encryption (ML-KEM-768 + X25519). Free, open source, and it all happens on your device.">
+  <meta name="description" content="Lock files, folders and messages with two independent layers of post-quantum encryption (ML-KEM-1024 and ML-KEM-768). Free, open source, and it all happens on your device.">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#1d2bd8">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
@@ -34,12 +34,12 @@
 
     <div class="wrap hero-body">
       <h1>Keep today’s secrets safe from tomorrow’s computers.</h1>
-      <p class="lede">Postlock locks your files, folders and messages with post-quantum encryption. It’s free and open source, and everything happens on your own device. Nothing is ever uploaded.</p>
+      <p class="lede">Postlock seals your files, folders and messages behind two independent layers of post-quantum encryption. It’s free and open source, and everything happens on your own device. Nothing is ever uploaded.</p>
       <div class="hero-actions">
         <a class="btn btn-light" href="app.html">Open the web app</a>
         <a class="btn btn-outline-light" href="#download">Download the desktop app</a>
       </div>
-      <p class="hero-note">Locked files use the open age format with hybrid ML-KEM-768 and X25519 keys, so they’ll always open with other tools too.</p>
+      <p class="hero-note">Outer layer: ML-KEM-1024 and AES-256. Inner layer: ML-KEM-768 and ChaCha20. Separate keys for each, so both would have to be broken.</p>
     </div>
   </div>
 
@@ -67,7 +67,7 @@
           </li>
           <li class="is-safe">
             <span class="when">With Postlock</span>
-            <p>Your files were locked with keys built to survive that day, plus a classic key as a second layer.</p>
+            <p>Your files sit behind two post-quantum layers with separate keys. Breaking today’s classic encryption opens neither of them.</p>
           </li>
         </ol>
       </div>
@@ -76,46 +76,42 @@
     <section class="section" id="how" aria-labelledby="how-title">
       <div class="wrap">
         <h2 id="how-title">What happens when you lock a file</h2>
-        <p class="lead">Postlock doesn’t invent cryptography. It follows the age file format and uses its reference implementations, then adds careful file handling on top.</p>
+        <p class="lead">Every file is sealed twice. Each layer uses different standardized algorithms and its own random keys, so getting through one tells an attacker nothing about the other.</p>
         <ol class="steps">
           <li>
-            <h3>Every file gets its own key</h3>
-            <p>A fresh random 128-bit file key is drawn from your system’s secure random generator. No two files share one.</p>
+            <h3>The inner layer seals your data</h3>
+            <p>Your file is encrypted with a fresh random key, using the age format. That key is sealed with X-Wing (ML-KEM-768 combined with X25519) or, for passwords, with scrypt.</p>
           </li>
           <li>
-            <h3>That key gets sealed</h3>
-            <p>With a password, scrypt turns it into a key that takes about 256 MB of memory and a second of work to test each guess. With your key, the file key is sealed with X-Wing: ML-KEM-768 and X25519 combined, so both would have to be broken.</p>
+            <h3>The outer layer seals it again</h3>
+            <p>The result is encrypted once more with a second, independent 256-bit key. That key is sealed with ML-KEM-1024, NIST’s strongest post-quantum level, or with Argon2id for passwords.</p>
           </li>
           <li>
-            <h3>Your data is encrypted in chunks</h3>
-            <p>The contents are split into 64 KiB chunks and each one is encrypted and authenticated with ChaCha20-Poly1305. Changing, cutting or reordering anything makes unlocking fail.</p>
+            <h3>Every piece is authenticated</h3>
+            <p>Both layers work in 64 KiB chunks, AES-256-GCM outside and ChaCha20-Poly1305 inside. Changing, cutting or reordering a single byte makes unlocking fail instead of giving you altered data.</p>
           </li>
           <li>
             <h3>Then it’s checked</h3>
-            <p>The desktop app reads the locked file back, decrypts it and compares it with the original before it reports success. Originals are only removed if you ask, and only after that check.</p>
+            <p>The desktop app reads the locked file back, opens both layers and compares the result with your original before it reports success. Originals are only removed if you ask, and only after that check.</p>
           </li>
         </ol>
 
         <figure class="anatomy">
-          <div class="anatomy-file">
-<pre><span class="k">age-encryption.org/v1</span>
-<span class="k">-&gt; mlkem768x25519</span> 9Q3t0rV1nB6m8YbP2kZ4sLwQh5cR7xJ0aT3uN1vG8eFfD2iK…
-<span class="hl">pN4kXb2W8sJm0QaC5vL7tRz1yH3gE6uD9oF2iK4nB8w</span>
-<span class="k">---</span> Yq7mT2nV8kR4xS1bP6wL0cJ9hF3gD5uA2eZ7iN4oK1M</pre>
-            <div class="chunks" aria-hidden="true">
-              <span class="nonce">nonce</span>
-              <span>chunk 1 (64 KiB)</span>
-              <span>chunk 2 (64 KiB)</span>
-              <span>chunk 3 (64 KiB)</span>
-              <span class="last">last chunk</span>
+          <div class="nest nest-outer">
+            <p class="nest-head"><code>POSTLOCK</code> header: ML-KEM-1024 ciphertext, sealed 256-bit key, MAC</p>
+            <div class="nest nest-inner">
+              <p class="nest-head"><code>age-encryption.org/v1</code> header: X-Wing ciphertext, sealed key, MAC</p>
+              <div class="nest nest-core">Your file</div>
+              <p class="nest-foot">ChaCha20-Poly1305, 64 KiB chunks</p>
             </div>
+            <p class="nest-foot">AES-256-GCM, 64 KiB chunks</p>
           </div>
           <figcaption>
             <dl>
-              <div><dt>Header</dt><dd>Says this is an age file. Readable, but reveals nothing about the contents.</dd></div>
-              <div><dt>Recipient line</dt><dd>The post-quantum key exchange, plus the file key sealed with its result (highlighted).</dd></div>
-              <div><dt>Header MAC</dt><dd>Proves the header wasn’t altered.</dd></div>
-              <div><dt>Payload</dt><dd>A random nonce, then your data in authenticated 64 KiB chunks.</dd></div>
+              <div><dt>Outer layer</dt><dd>Pure post-quantum: ML-KEM-1024 (FIPS 203) or Argon2id, AES-256-GCM, 256-bit keys.</dd></div>
+              <div><dt>Inner layer</dt><dd>The age format: X-Wing hybrid (ML-KEM-768 + X25519) or scrypt, ChaCha20-Poly1305.</dd></div>
+              <div><dt>Separate keys</dt><dd>Each layer has its own random file key and its own key pair. One can’t unlock the other.</dd></div>
+              <div><dt>Headers</dt><dd>Readable, but they reveal nothing about your file except roughly its size.</dd></div>
             </dl>
           </figcaption>
         </figure>
@@ -125,7 +121,7 @@
     <section class="section section-white" id="ways" aria-labelledby="ways-title">
       <div class="wrap">
         <h2 id="ways-title">Two ways to lock</h2>
-        <p class="lead">Both are post-quantum. Pick by who needs to open the file.</p>
+        <p class="lead">Both use the two layers. Pick by who needs to open the file.</p>
         <table class="compare">
           <thead>
             <tr><th scope="col"><span class="visually-hidden">Question</span></th><th scope="col">With a password</th><th scope="col">With a post-quantum key</th></tr>
@@ -133,8 +129,8 @@
           <tbody>
             <tr><th scope="row">Who can unlock</th><td data-label="Password">Anyone who knows the password</td><td data-label="Key">Only the owner of the key (you, or the person whose public key you used)</td></tr>
             <tr><th scope="row">Best for</th><td data-label="Password">Quick sharing, when you can pass on the password another way</td><td data-label="Key">Your own files, and receiving files from others</td></tr>
-            <tr><th scope="row">What protects it</th><td data-label="Password">scrypt and ChaCha20-Poly1305. Symmetric encryption like this isn’t broken by known quantum algorithms.</td><td data-label="Key">X-Wing (ML-KEM-768 + X25519), then ChaCha20-Poly1305</td></tr>
-            <tr><th scope="row">To unlock you need</th><td data-label="Password">The password</td><td data-label="Key">Your key file and its passphrase</td></tr>
+            <tr><th scope="row">What protects it</th><td data-label="Password">Argon2id with AES-256-GCM outside, scrypt with ChaCha20-Poly1305 inside. Symmetric encryption like this isn’t broken by known quantum algorithms.</td><td data-label="Key">ML-KEM-1024 with AES-256-GCM outside, X-Wing (ML-KEM-768 + X25519) with ChaCha20-Poly1305 inside</td></tr>
+            <tr><th scope="row">To unlock you need</th><td data-label="Password">The password</td><td data-label="Key">Your key file (it holds both key pairs) and its passphrase</td></tr>
             <tr><th scope="row">If it’s lost</th><td data-label="Password">The file can’t be recovered</td><td data-label="Key">Restore your key backup. Without one, the file can’t be recovered</td></tr>
           </tbody>
         </table>
@@ -183,7 +179,7 @@
               <li><strong>Anyone who gets a copy of your locked files</strong><span>A stolen laptop or USB stick, a cloud breach, a leaked backup, now or with a future quantum computer.</span></li>
               <li><strong>Tampering</strong><span>Any change to a locked file makes unlocking fail instead of giving you altered data.</span></li>
               <li><strong>Our own website</strong><span>Your files, text, passwords and keys never reach our server. The web app works offline once loaded.</span></li>
-              <li><strong>Lock-in</strong><span>Locked files are standard age files. The official age tool opens them, even if Postlock disappears.</span></li>
+              <li><strong>A weakness in one algorithm</strong><span>Two layers with different algorithms and separate keys. A future break in one still leaves the other standing.</span></li>
             </ul>
           </div>
           <div>
@@ -200,8 +196,9 @@
         </div>
 
         <div class="foundation">
-          <p><strong>Built on age, not on new inventions.</strong> Postlock uses <a href="https://age-encryption.org">age</a>, a modern file encryption format, through its reference implementations: <code>filippo.io/age</code> on the desktop and <code>age-encryption</code> in the browser. The post-quantum keys are age’s own hybrid keys (<code>age1pq1…</code>).</p>
-          <p><strong>Check our work.</strong> The full source is <a href="https://github.com/YOUR_GITHUB/postlock">on GitHub</a>. Releases are built by GitHub Actions from that source, with published checksums and signed build provenance, so you can confirm a download came from the code you can read.</p>
+          <p><strong>Built from standards, not inventions.</strong> Every algorithm is a published standard: ML-KEM (FIPS 203), AES (FIPS 197), SHA-2, HKDF and HMAC, Argon2id (RFC 9106), and age as the inner layer. The outer format follows age’s proven design and is <a href="https://github.com/YOUR_GITHUB/postlock/blob/main/docs/FORMAT.md">documented byte by byte</a>; the browser and desktop versions are tested against each other in every build.</p>
+          <p><strong>Honest status.</strong> The outer layer’s format is new and hasn’t had an independent audit yet. It was designed so that even a mistake in it leaves the inner age layer, with its own keys, fully intact.</p>
+          <p><strong>Check our work.</strong> The full source is <a href="https://github.com/YOUR_GITHUB/postlock">on GitHub</a>. Releases are built by GitHub Actions from that source, published as immutable releases with checksums and signed build provenance, so you can confirm a download came from the code you can read.</p>
         </div>
       </div>
     </section>
@@ -245,8 +242,11 @@
         </div>
 
         <h3 class="verify-title">Check your download</h3>
-        <p>Every release lists SHA-256 checksums and carries a signed attestation that GitHub Actions built it from this repository. With the GitHub CLI:</p>
-<pre class="codeblock"><span class="c"># proves the file was built by this repo's release workflow</span>
+        <p>Releases are immutable: once published, their files can’t be swapped, even by us. Each one lists SHA-256 checksums and carries signed attestations that GitHub Actions built it from this repository. With the GitHub CLI:</p>
+<pre class="codeblock"><span class="c"># proves the release hasn't changed since it was published</span>
+gh release verify v1.0.0 --repo YOUR_GITHUB/postlock
+
+<span class="c"># proves this file was built by the repo's release workflow</span>
 gh attestation verify postlock-windows-amd64.zip --repo YOUR_GITHUB/postlock
 
 <span class="c"># or compare checksums by hand</span>
@@ -261,8 +261,8 @@ sha256sum -c SHA256SUMS --ignore-missing</pre>
           <details>
             <summary>Is Postlock really safe against quantum computers?</summary>
             <div>
-              <p>No one can promise what future computers will do, but this is the best defense available today. ML-KEM is the post-quantum standard NIST chose after years of public analysis. Postlock pairs it with X25519, so even if ML-KEM were ever broken, your files would still be as safe as with today’s standard encryption.</p>
-              <p>The parts that encrypt your actual data (ChaCha20-Poly1305 and the file keys) are symmetric, and known quantum algorithms don’t break those.</p>
+              <p>No one can promise what future computers will do, but this is the strongest defense available today. Every way into a key-locked file goes through lattice cryptography: ML-KEM-1024 on the outside and ML-KEM-768 on the inside, the standard NIST chose after years of public analysis.</p>
+              <p>X25519, a classic algorithm, appears only inside the inner layer as an extra lock next to ML-KEM-768. Breaking it opens nothing by itself: an attacker would still need ML-KEM-768 and then ML-KEM-1024. Password files use only symmetric cryptography, which known quantum algorithms don’t break.</p>
             </div>
           </details>
           <details>
@@ -279,7 +279,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre>
           </details>
           <details>
             <summary>Can I open Postlock files with other software?</summary>
-            <div><p>Yes. They’re standard age files. The official <code>age</code> command opens them with <code>age -d</code>, and your Postlock key file works with <code>age -d -i</code>. Files encrypted with age to an <code>age1pq1…</code> key open in Postlock too.</p></div>
+            <div><p>Postlock files (<code>.plk</code>) need Postlock, the desktop app or this website, to remove the outer layer. The format is open and fully documented, so anyone can write a compatible tool, and the inner layer is a standard age file. You’re never locked into a secret format.</p></div>
           </details>
           <details>
             <summary>How big can files be?</summary>
@@ -287,7 +287,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre>
           </details>
           <details>
             <summary>Why are public keys so long?</summary>
-            <div><p>Post-quantum keys are bigger than classic ones: an ML-KEM-768 public key is 1,184 bytes. You’ll copy and paste it rather than type it, so it’s a small price for keys built to last.</p></div>
+            <div><p>A Postlock public key holds two post-quantum keys, one per layer: ML-KEM-1024 (1,568 bytes) and X-Wing (1,216 bytes), plus a checksum that catches incomplete copies. You’ll copy and paste it rather than type it, so it’s a small price for keys built to last.</p></div>
           </details>
         </div>
       </div>
@@ -299,7 +299,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre>
     <div class="wrap">
       <div>
         <p><strong>Postlock</strong> is free software under the MIT license.</p>
-        <p>Encryption by <a href="https://age-encryption.org">age</a> and its authors. Archivo typeface under the SIL Open Font License.</p>
+        <p>Inner layer by <a href="https://age-encryption.org">age</a> and its authors. Archivo typeface under the SIL Open Font License.</p>
       </div>
       <nav aria-label="Footer">
         <a href="app.html">Web app</a>

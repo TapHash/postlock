@@ -1,18 +1,18 @@
-// Postlock web app. All cryptography is done by the age-encryption library
-// (vendor/age.js); this file only handles the interface. The DOM is built
+// Postlock web app. The cryptography is in assets/plk.js (format) and
+// vendor/pqlib.js (noble + typage); this file only handles the interface. The DOM is built
 // with textContent and createElement only (never from HTML strings), and the page’s
 // Content Security Policy blocks every network connection.
 (() => {
   "use strict";
 
   const $ = (id) => document.getElementById(id);
-  if (typeof window.age === "undefined") {
+  if (typeof window.Postlock === "undefined" || !window.crypto || !window.crypto.subtle) {
     document.querySelectorAll("button[type=submit]").forEach((b) => (b.disabled = true));
     const s = $("lock-status");
-    if (s) setStatus(s, "error", "The encryption library didn’t load. Reload the page.");
+    if (s) setStatus(s, "error", "The encryption code didn’t load, or this browser doesn’t support it. Reload the page or use a current browser.");
     return;
   }
-  const age = window.age;
+  const PL = window.Postlock;
 
   const MIN_PASSWORD = 12;
   const enc = new TextEncoder();
@@ -82,20 +82,14 @@
   }
 
   function unlockedName(name) {
-    if (/\.age$/i.test(name) && name.length > 4) return safeName(name.slice(0, -4));
+    if (/\.plk$/i.test(name) && name.length > 4) return safeName(name.slice(0, -4));
     return safeName(name + ".decrypted");
   }
 
   function explain(err) {
+    if (err && err.code && err.message) return err.message;
     const msg = String((err && err.message) || err || "");
-    if (/no identity matched/i.test(msg)) return "Wrong password or key for this file.";
-    if (/work factor is too high/i.test(msg)) return "This file uses an unusually high password work factor. Open it with the desktop app.";
-    if (/invalid version|invalid header|invalid stanza|invalid base64|invalid line|invalid footer/i.test(msg))
-      return "This isn’t a valid locked file, or it was damaged.";
-    if (/HMAC|tag|chunk|ciphertext|final/i.test(msg))
-      return "This file is damaged, incomplete, or was changed after it was locked. Nothing was unlocked.";
-    if (/memory|allocation|RangeError/i.test(msg))
-      return "Your browser ran out of memory. Use the desktop app for large files.";
+    if (/memory|allocation|RangeError/i.test(msg)) return "Your browser ran out of memory. Use the desktop app for large files.";
     return "Something went wrong: " + msg;
   }
 
@@ -235,25 +229,23 @@
     for (let line of text.split(/\r?\n/)) {
       line = line.trim();
       if (!line || line.startsWith("#")) continue;
-      if (/^age1pq1[0-9a-z]+$/.test(line)) { keys.push(line); continue; }
-      if (/^age1/.test(line)) throw new Error("That’s a classic age key, which isn’t post-quantum. Ask for their age1pq1… key.");
-      if (/^ssh-/.test(line)) throw new Error("SSH keys aren’t post-quantum. Ask for an age1pq1… key.");
-      if (/^AGE-SECRET-KEY/i.test(line)) throw new Error("That’s a private key! Never share it. Paste a public key (age1pq1…) instead.");
-      throw new Error("A public key starts with age1pq1. Check that it was copied completely.");
+      keys.push(PL.parsePublicKey(line));
     }
     if (!keys.length) throw new Error("Paste at least one public key.");
+    if (keys.length > 16) throw new Error("Use at most 16 public keys per file.");
     return keys;
   }
 
   $("lock-keys-file").addEventListener("change", async (e) => {
     const f = e.target.files && e.target.files[0];
+    e.target.value = "";
     if (!f) return;
-    if (f.size > 64 * 1024) { setStatus($("lock-status"), "error", "That file is too big to be a public key file."); return; }
+    if (f.size > 256 * 1024) { setStatus($("lock-status"), "error", "That file is too big to be a public key file."); return; }
     const text = await f.text();
-    const found = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("age1"));
+    const found = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("plk1"));
+    if (!found.length) { setStatus($("lock-status"), "error", "No Postlock public key (plk1…) in that file."); return; }
     const box = $("lock-keys");
     box.value = (box.value.trim() ? box.value.trim() + "\n" : "") + found.join("\n");
-    e.target.value = "";
   });
 
   // ------------------------------------------------------------------ lock
@@ -268,17 +260,17 @@
     lockResults = [];
     const what = radio("lock-input"), how = radio("lock-method");
 
-    const encrypter = new age.Encrypter();
+    let secret;
     try {
       if (how === "password") {
         const problem = checkNewPassword(lockPw.value, lockPw2.value);
         if (problem) { lockPw.setAttribute("aria-invalid", "true"); throw new Error(problem); }
-        encrypter.setPassphrase(lockPw.value);
+        secret = { password: lockPw.value };
       } else {
-        for (const k of parsePublicKeys($("lock-keys").value)) encrypter.addRecipient(k);
+        secret = { keys: parsePublicKeys($("lock-keys").value) };
       }
     } catch (err) {
-      setStatus(status, "error", err.message.replace(/^invalid recipient$/, "One of the public keys is malformed. Check it was copied completely."));
+      setStatus(status, "error", err.message);
       return;
     }
 
@@ -287,14 +279,14 @@
       if (what === "text") {
         const text = $("lock-text").value;
         if (!text) throw new Error("Type or paste a message to lock.");
-        setStatus(status, "busy", "Locking…");
-        const armored = age.armor.encode(await encrypter.encrypt(text));
+        setStatus(status, "busy", "Locking with two layers…");
+        const armored = PL.armor(await PL.lockBytes(enc.encode(text), secret));
         const area = el("textarea", { class: "mono", readonly: true, rows: "10", "aria-label": "Locked message" });
         area.value = armored;
         const copy = el("button", { type: "button", class: "btn btn-primary btn-small", text: "Copy" });
         copy.addEventListener("click", () => copyText(armored, copy));
         const save = el("button", { type: "button", class: "btn btn-quiet btn-small", text: "Download as file" });
-        save.addEventListener("click", () => download(new Blob([armored], { type: "text/plain" }), "message.txt.age"));
+        save.addEventListener("click", () => download(new Blob([armored], { type: "text/plain" }), "message.txt.plk"));
         out.append(el("h3", { text: "Your locked message" }), area, el("div", { class: "row" }, copy, save));
         setStatus(status, "ok", "Locked. Send the text above; it can only be unlocked " +
           (how === "password" ? "with the password." : "by the owner of the key."));
@@ -308,10 +300,9 @@
           const f = files[i];
           setStatus(status, "busy", `Locking ${i + 1} of ${files.length}: ${f.name}`);
           try {
-            if (/\.age$/i.test(f.name)) throw new Error("already locked");
-            const stream = await encrypter.encrypt(f.stream());
-            const blob = await new Response(stream).blob();
-            const name = safeName(f.name + ".age");
+            if (/\.plk$/i.test(f.name)) throw Object.assign(new Error("Already locked, skipped."), { code: "skip" });
+            const blob = await PL.lockBlob(f, secret);
+            const name = safeName(f.name + ".plk");
             lockResults.push({ blob, name });
             const btn = el("button", { type: "button", class: "btn btn-primary btn-small", text: "Download" });
             btn.addEventListener("click", () => download(blob, name));
@@ -319,13 +310,13 @@
             if (files.length === 1) download(blob, name);
             ok++;
           } catch (err) {
-            list.append(el("li", {}, el("div", { class: "name", text: f.name }), el("div", { class: "err", text: /already locked/.test(err.message) ? "Already locked, skipped." : explain(err) })));
+            list.append(el("li", {}, el("div", { class: "name", text: f.name }), el("div", { class: "err", text: explain(err) })));
           }
         }
         if (lockResults.length > 1) {
           const all = el("button", { type: "button", class: "btn btn-quiet btn-small", text: "Download all" });
           all.addEventListener("click", async () => {
-            for (const r of lockResults) { download(r.blob, r.name); await new Promise((r) => setTimeout(r, 400)); }
+            for (const r of lockResults) { download(r.blob, r.name); await new Promise((res) => setTimeout(res, 400)); }
           });
           out.append(el("div", { class: "row" }, all));
         }
@@ -339,46 +330,13 @@
       $("lock-pw-show").textContent = "Show";
       lockPw.dispatchEvent(new Event("input"));
     } catch (err) {
-      setStatus(status, "error", err.message && !/^[a-z]/.test(err.message) ? err.message : explain(err));
+      setStatus(status, "error", explain(err));
     } finally {
       go.disabled = false;
     }
   });
 
   // ---------------------------------------------------------------- unlock
-
-  // Reads an age file's header (binary or armored) to learn what's needed.
-  function headerKinds(bytes) {
-    const text = dec.decode(bytes.subarray(0, 256 * 1024));
-    const lines = text.split("\n");
-    if (lines[0] !== "age-encryption.org/v1") return null;
-    const kinds = new Set();
-    for (const line of lines.slice(1)) {
-      if (line.startsWith("---")) break;
-      if (!line.startsWith("-> ")) continue;
-      const type = line.slice(3).split(" ")[0];
-      if (type === "scrypt") kinds.add("password");
-      else if (type === "mlkem768x25519") kinds.add("pq");
-      else if (type === "X25519") kinds.add("classic");
-      else if (!/-grease$/.test(type)) kinds.add("other");
-    }
-    return kinds;
-  }
-
-  function isArmored(text) {
-    return text.trimStart().startsWith("-----BEGIN AGE ENCRYPTED FILE-----");
-  }
-
-  // Returns { bytes?: Uint8Array, file?: File, kinds: Set }.
-  async function readLocked(file) {
-    const head = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
-    if (isArmored(dec.decode(head.subarray(0, 200)))) {
-      if (file.size > 64 * 1024 * 1024) throw new Error("This text-armored file is too large for the web app. Use the desktop app.");
-      const bytes = age.armor.decode((await file.text()).trim());
-      return { bytes, kinds: headerKinds(bytes) };
-    }
-    return { file, kinds: headerKinds(head) };
-  }
 
   let unlockItems = [];
   const unlockFiles = dropzone("unlock-drop", "unlock-files", "unlock-file-list", () => detectUnlock());
@@ -394,19 +352,20 @@
       const t = $("unlock-text").value;
       if (t.trim()) {
         try {
-          const bytes = age.armor.decode(t.trim());
-          items.push({ name: "message", bytes, kinds: headerKinds(bytes) });
-        } catch {
-          problems.push("That doesn’t look like a complete locked message. Include the BEGIN and END lines.");
+          const bytes = PL.unarmor(t);
+          const { kind, blob } = await PL.inspectBlob(new Blob([bytes]));
+          items.push({ name: "message", blob, kind });
+        } catch (err) {
+          problems.push(explain(err));
         }
       }
     } else {
       for (const f of unlockFiles.get()) {
         try {
-          const r = await readLocked(f);
-          items.push({ name: f.name, ...r });
+          const { kind, blob } = await PL.inspectBlob(f);
+          items.push({ name: f.name, blob, kind });
         } catch (err) {
-          problems.push(f.name + ": " + (err.message || "can’t be read"));
+          problems.push(f.name + ": " + explain(err));
         }
       }
     }
@@ -414,14 +373,12 @@
 
     const need = new Set();
     for (const it of items) {
-      if (!it.kinds) { problems.push(it.name + " isn’t a locked file."); continue; }
-      if (it.kinds.has("password")) need.add("password");
-      else if (it.kinds.has("pq")) need.add("pq");
-      else problems.push(it.name + " was locked with a classic or other key type. Open it with the age tool.");
+      if (!it.kind) problems.push(it.name + " isn’t a Postlock file.");
+      else need.add(it.kind);
     }
-    unlockItems = items.filter((it) => it.kinds && (it.kinds.has("password") || it.kinds.has("pq")));
+    unlockItems = items.filter((it) => it.kind);
     $("unlock-pw-wrap").hidden = !need.has("password");
-    $("unlock-key-wrap").hidden = !need.has("pq");
+    $("unlock-key-wrap").hidden = !need.has("key");
     if (!items.length && !problems.length) {
       note.textContent = "Add a locked file or message and Postlock will tell you what’s needed.";
     } else if (!need.size) {
@@ -429,71 +386,36 @@
     } else {
       const parts = [];
       if (need.has("password")) parts.push("the password");
-      if (need.has("pq")) parts.push("your post-quantum private key");
+      if (need.has("key")) parts.push("your Postlock key file");
       note.textContent = "You’ll need " + parts.join(" and ") + "." + (problems.length ? " " + problems.join(" ") : "");
     }
   }
 
-  // Key file loading (shared by Unlock and Keys).
-  async function readKeyFile(file) {
+  async function readKeyBytes(file) {
     if (file.size > 1024 * 1024) throw new Error("That file is too big to be a key file.");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const text = dec.decode(bytes);
-    if (isArmored(text)) {
-      const inner = age.armor.decode(text.trim());
-      const kinds = headerKinds(inner);
-      if (kinds && kinds.has("password")) return { sealed: inner };
-      throw new Error("That file isn’t a passphrase-protected key file.");
-    }
-    const kinds = headerKinds(bytes);
-    if (kinds && kinds.has("password")) return { sealed: bytes };
-    return { plain: text };
+    return new Uint8Array(await file.arrayBuffer());
   }
 
-  async function openKey(keyFile, passphrase) {
-    let text = keyFile.plain;
-    if (keyFile.sealed) {
-      if (!passphrase) throw new Error("Enter the key file’s passphrase.");
-      const d = new age.Decrypter();
-      d.addPassphrase(passphrase);
-      try {
-        text = await d.decrypt(keyFile.sealed, "text");
-      } catch (err) {
-        if (/no identity matched/i.test(String(err && err.message))) throw new Error("Wrong passphrase for the key file.");
-        throw err;
-      }
-    }
-    return extractSecretKey(text);
-  }
-
-  function extractSecretKey(text) {
-    const lines = String(text).split(/\r?\n/).map((l) => l.trim());
-    const pq = lines.filter((l) => l.startsWith("AGE-SECRET-KEY-PQ-1"));
-    if (pq.length === 1) return pq[0];
-    if (pq.length > 1) throw new Error("That key file contains more than one key.");
-    if (lines.some((l) => l.startsWith("AGE-SECRET-KEY-1"))) throw new Error("That’s a classic age key, not a post-quantum one.");
-    throw new Error("No post-quantum private key (AGE-SECRET-KEY-PQ-1…) found.");
-  }
-
-  let unlockKeyFile = null;
+  let unlockKeyBytes = null;
   $("unlock-key-file").addEventListener("change", async (e) => {
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
     if (!f) return;
     try {
-      unlockKeyFile = await readKeyFile(f);
-      $("unlock-key-file-name").textContent = "Using " + f.name;
-      $("unlock-keypass-wrap").hidden = !unlockKeyFile.sealed;
+      const bytes = await readKeyBytes(f);
+      const { sealed } = await PL.keyFileInfo(bytes);
+      unlockKeyBytes = bytes;
       $("unlock-key").value = "";
-      if (unlockKeyFile.plain) { $("unlock-key").value = extractSecretKey(unlockKeyFile.plain); unlockKeyFile = null; }
+      $("unlock-key-file-name").textContent = "Using " + f.name;
+      $("unlock-keypass-wrap").hidden = !sealed;
     } catch (err) {
-      unlockKeyFile = null;
-      setStatus($("unlock-status"), "error", err.message);
+      unlockKeyBytes = null;
+      setStatus($("unlock-status"), "error", explain(err));
     }
   });
   $("unlock-key").addEventListener("input", () => {
     if ($("unlock-key").value.trim()) {
-      unlockKeyFile = null;
+      unlockKeyBytes = null;
       $("unlock-keypass-wrap").hidden = true;
       $("unlock-key-file-name").textContent = "";
     }
@@ -508,27 +430,30 @@
       setStatus(status, "error", radio("unlock-input") === "text" ? "Paste a locked message first." : "Choose at least one locked file.");
       return;
     }
-    const d = new age.Decrypter();
-    let added = 0;
+    go.disabled = true;
+    const opener = { identities: [] };
     try {
-      if (!$("unlock-pw-wrap").hidden && $("unlock-pw").value) { d.addPassphrase($("unlock-pw").value); added++; }
+      if (!$("unlock-pw-wrap").hidden && $("unlock-pw").value) opener.password = $("unlock-pw").value;
       if (!$("unlock-key-wrap").hidden) {
-        let secret = $("unlock-key").value.trim();
-        if (secret) secret = extractSecretKey(secret);
-        else if (unlockKeyFile) secret = await openKey(unlockKeyFile, $("unlock-keypass").value);
-        if (secret) { d.addIdentity(secret); added++; }
+        const pasted = $("unlock-key").value.trim();
+        if (pasted) {
+          opener.identities.push(await PL.parseIdentityText(pasted));
+        } else if (unlockKeyBytes) {
+          setStatus(status, "busy", "Opening your key file…");
+          opener.identities.push(await PL.loadIdentity(unlockKeyBytes, $("unlock-keypass").value));
+        }
       }
-      if (!added) throw new Error("Enter the password or your key first.");
+      if (opener.password == null && !opener.identities.length) throw new Error("Enter the password or load your key file first.");
     } catch (err) {
-      setStatus(status, "error", err.message.replace(/^invalid identity$/, "That private key is malformed."));
+      setStatus(status, "error", explain(err));
+      go.disabled = false;
       return;
     }
 
-    go.disabled = true;
     try {
       if (radio("unlock-input") === "text") {
         setStatus(status, "busy", "Unlocking…");
-        const bytes = await d.decrypt(unlockItems[0].bytes);
+        const bytes = new Uint8Array(await (await PL.unlockBlob(unlockItems[0].blob, opener)).arrayBuffer());
         const text = dec.decode(bytes);
         const area = el("textarea", { readonly: true, rows: "10", "aria-label": "Unlocked message" });
         area.value = text;
@@ -537,7 +462,7 @@
         const save = el("button", { type: "button", class: "btn btn-quiet btn-small", text: "Download as file" });
         save.addEventListener("click", () => download(new Blob([bytes]), "message.txt"));
         out.append(el("h3", { text: "Unlocked message" }), area, el("div", { class: "row" }, copy, save));
-        setStatus(status, "ok", "Unlocked. The message is authentic: it hasn’t been changed since it was locked.");
+        setStatus(status, "ok", "Unlocked. Both layers checked out: the message hasn’t been changed since it was locked.");
       } else {
         const list = el("ul", { class: "result-list" });
         out.append(el("h3", { text: "Unlocked files" }), list);
@@ -546,18 +471,8 @@
           const it = unlockItems[i];
           setStatus(status, "busy", `Unlocking ${i + 1} of ${unlockItems.length}: ${it.name}`);
           try {
-            // The blob only exists once the whole file decrypted and authenticated.
-            let blob;
-            if (it.bytes) {
-              blob = new Blob([await d.decrypt(it.bytes)]);
-            } else {
-              const plain = await d.decrypt(it.file.stream()); // header checked here
-              try {
-                blob = await new Response(plain).blob(); // every chunk checked here
-              } catch {
-                throw new Error("invalid chunk: stream failed authentication");
-              }
-            }
+            // The blob only exists once both layers decrypted and authenticated.
+            const blob = await PL.unlockBlob(it.blob, opener);
             const name = unlockedName(it.name);
             const btn = el("button", { type: "button", class: "btn btn-primary btn-small", text: "Download" });
             btn.addEventListener("click", () => download(blob, name));
@@ -593,12 +508,9 @@
     go.disabled = true;
     setStatus(status, "busy", "Creating your key…");
     try {
-      const identity = await age.generateHybridIdentity();
-      const publicKey = await age.identityToRecipient(identity);
-      const plain = `# created: ${new Date().toISOString().replace(/\.\d+Z$/, "Z")}\n# public key: ${publicKey}\n${identity}\n`;
-      const sealer = new age.Encrypter();
-      sealer.setPassphrase(pw);
-      const sealed = age.armor.encode(await sealer.encrypt(plain));
+      const identity = await PL.generateIdentity();
+      const publicKey = identity.publicKey;
+      const sealed = await PL.sealIdentity(identity, pw);
       const pubFile = `# Postlock public key. Share it freely: people can lock files that only you can open.\n${publicKey}\n`;
 
       const box = el("div", { class: "key-box", text: publicKey });
@@ -607,15 +519,15 @@
       const savePub = el("button", { type: "button", class: "btn btn-quiet btn-small", text: "Download public-key.txt" });
       savePub.addEventListener("click", () => download(new Blob([pubFile], { type: "text/plain" }), "public-key.txt"));
       const savePriv = el("button", { type: "button", class: "btn btn-primary btn-small", text: "Download private key file" });
-      savePriv.addEventListener("click", () => download(new Blob([sealed], { type: "text/plain" }), "postlock-key.age"));
+      savePriv.addEventListener("click", () => download(new Blob([sealed], { type: "text/plain" }), "postlock-key.plk"));
 
       out.append(
         el("h3", { text: "Your public key" }), box, el("div", { class: "row" }, copy, savePub),
         el("h3", { text: "Your private key file" }),
-        el("p", { class: "hint", text: "Download it now and keep a copy somewhere safe. This page doesn’t store it anywhere: once you leave, only your downloaded copy exists. It’s protected by the passphrase you chose." }),
+        el("p", { class: "hint", text: "Download it now and keep a copy somewhere safe. This page doesn’t store it anywhere: once you leave, only your downloaded copy exists. It’s locked with the passphrase you chose." }),
         el("div", { class: "row" }, savePriv),
       );
-      download(new Blob([sealed], { type: "text/plain" }), "postlock-key.age");
+      download(new Blob([sealed], { type: "text/plain" }), "postlock-key.plk");
       setStatus(status, "ok", "Created. Your private key file is downloading; share only the public key.");
       $("newkey-pw").value = "";
       $("newkey-pw2").value = "";
@@ -626,19 +538,20 @@
     }
   });
 
-  let findKeyFile = null;
+  let findKeyBytes = null;
   $("findpub-file").addEventListener("change", async (e) => {
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
     if (!f) return;
     try {
-      findKeyFile = await readKeyFile(f);
+      findKeyBytes = await readKeyBytes(f);
+      const { sealed } = await PL.keyFileInfo(findKeyBytes);
       $("findpub-name").textContent = f.name;
-      $("findpub-pw-wrap").hidden = !findKeyFile.sealed;
+      $("findpub-pw-wrap").hidden = !sealed;
       setStatus($("findpub-status"), "", "");
     } catch (err) {
-      findKeyFile = null;
-      setStatus($("findpub-status"), "error", err.message);
+      findKeyBytes = null;
+      setStatus($("findpub-status"), "error", explain(err));
     }
   });
 
@@ -646,18 +559,17 @@
     e.preventDefault();
     const status = $("findpub-status"), out = $("findpub-output");
     clear(out);
-    if (!findKeyFile) { setStatus(status, "error", "Choose your key file first."); return; }
+    if (!findKeyBytes) { setStatus(status, "error", "Choose your key file first."); return; }
     setStatus(status, "busy", "Opening the key file…");
     try {
-      const secret = await openKey(findKeyFile, $("findpub-pw").value);
-      const publicKey = await age.identityToRecipient(secret);
+      const identity = await PL.loadIdentity(findKeyBytes, $("findpub-pw").value);
       const copy = el("button", { type: "button", class: "btn btn-quiet btn-small", text: "Copy public key" });
-      copy.addEventListener("click", () => copyText(publicKey, copy));
-      out.append(el("div", { class: "key-box", text: publicKey }), el("div", { class: "row" }, copy));
+      copy.addEventListener("click", () => copyText(identity.publicKey, copy));
+      out.append(el("div", { class: "key-box", text: identity.publicKey }), el("div", { class: "row" }, copy));
       setStatus(status, "ok", "This is the public key for that key file.");
       $("findpub-pw").value = "";
     } catch (err) {
-      setStatus(status, "error", err.message || explain(err));
+      setStatus(status, "error", explain(err));
     }
   });
 })();

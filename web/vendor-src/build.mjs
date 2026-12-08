@@ -14,13 +14,13 @@ await build({
   entryPoints: ["entry.js"],
   bundle: true,
   format: "iife",
-  globalName: "age",
+  globalName: "pqlib",
   target: "es2022",
   minify: true,
   legalComments: "none",
   charset: "utf8",
   banner: { js: banner },
-  outfile: "../public/vendor/age.js",
+  outfile: "../public/vendor/pqlib.js",
   logLevel: "info",
 });
 

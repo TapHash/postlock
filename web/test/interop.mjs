@@ -1,0 +1,124 @@
+// Tests the browser implementation (assets/plk.js + vendor/pqlib.js) in Node:
+// it must open every file the Go implementation wrote, reject tampering, and
+// (with --write) produce files the Go tests then open.
+//
+//   node web/test/interop.mjs           check
+//   node web/test/interop.mjs --write   also regenerate web/test/vectors/js
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const pub = join(here, "..", "public");
+for (const f of ["vendor/pqlib.js", "assets/plk.js"]) {
+  vm.runInThisContext(readFileSync(join(pub, f), "utf8"), { filename: f });
+}
+const P = globalThis.Postlock;
+const vectors = join(here, "vectors");
+const PASSWORD = "interop test password 1";
+const plain = (n) => Uint8Array.from({ length: n }, (_, i) => i % 251);
+const write = process.argv.includes("--write");
+
+let passed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok  ", name);
+  } catch (err) {
+    console.error("FAIL", name, "\n    ", String(err && err.stack || err).slice(0, 600));
+    process.exitCode = 1;
+  }
+}
+async function rejects(promise, code) {
+  try {
+    await promise;
+  } catch (err) {
+    if (code && err.code !== code) throw new Error(`expected ${code}, got ${err.code}: ${err.message}`);
+    return;
+  }
+  throw new Error("expected a failure");
+}
+
+const id = await P.parseIdentityText(readFileSync(join(vectors, "identity.txt"), "utf8"));
+
+await test("same ML-KEM-1024 and X-Wing public key as Go from the same secret key", async () => {
+  assert.equal(id.publicKey, readFileSync(join(vectors, "public-key.txt"), "utf8").trim());
+});
+
+const goDir = join(vectors, "go");
+for (const name of readdirSync(goDir).sort()) {
+  const data = new Uint8Array(readFileSync(join(goDir, name)));
+  await test(`open Go file ${name}`, async () => {
+    if (name === "sealed-identity.plk") {
+      const got = await P.loadIdentity(data, PASSWORD);
+      assert.equal(got.publicKey, id.publicKey);
+      await rejects(P.loadIdentity(data, "wrong passphrase!!"), "wrong-secret");
+      return;
+    }
+    if (name === "message.txt") {
+      const bytes = P.unarmor(new TextDecoder().decode(data));
+      const got = await P.unlockBytes(bytes, { password: PASSWORD });
+      assert.equal(new TextDecoder().decode(got), "Hello from Go ✓");
+      return;
+    }
+    const [mode, size] = name.replace(".plk", "").split("-");
+    const opener = mode === "pw" ? { password: PASSWORD } : { identities: [id] };
+    const got = await P.unlockBytes(data, opener);
+    assert.deepEqual(got, plain(Number(size)));
+    const wrongOpener = mode === "pw" ? { password: "not the password!!" } : { identities: [await P.generateIdentity()] };
+    await rejects(P.unlockBytes(data, wrongOpener), "wrong-secret");
+  });
+}
+
+await test("tampering anywhere is detected", async () => {
+  const data = new Uint8Array(readFileSync(join(goDir, "key-65537.plk")));
+  for (const off of [5, 12, 800, 1600, 1700, data.length - 40000, data.length - 20, data.length - 1]) {
+    const bad = data.slice();
+    bad[off] ^= 1;
+    await rejects(P.unlockBytes(bad, { identities: [id] }));
+  }
+});
+
+await test("truncation and appended data are detected", async () => {
+  const data = new Uint8Array(readFileSync(join(goDir, "key-196613.plk")));
+  for (const cut of [1, 16, 65552, 65553, data.length - 3400]) await rejects(P.unlockBytes(data.slice(0, data.length - cut), { identities: [id] }));
+  await rejects(P.unlockBytes(new Uint8Array([...data, 0]), { identities: [id] }));
+});
+
+await test("public key checksum catches damage", async () => {
+  const s = id.publicKey;
+  for (const bad of [s.slice(0, -1), s.slice(0, 2000), s.slice(0, 100) + (s[100] === "A" ? "B" : "A") + s.slice(101)]) {
+    assert.throws(() => P.parsePublicKey(bad));
+  }
+  assert.equal(P.parsePublicKey("  " + s + "\n").text, s);
+});
+
+await test("browser round trip, both modes", async () => {
+  const other = await P.generateIdentity();
+  const data = plain(70000);
+  const k = await P.lockBytes(data, { keys: [P.parsePublicKey(other.publicKey)] });
+  assert.deepEqual(await P.unlockBytes(k, { identities: [other] }), data);
+  await rejects(P.unlockBytes(k, { identities: [id] }), "wrong-secret");
+});
+
+if (write) {
+  const out = join(vectors, "js");
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const me = { keys: [P.parsePublicKey(id.publicKey)] };
+  for (const n of [0, 1, 65536, 65537, 196613]) {
+    writeFileSync(join(out, `key-${n}.plk`), await P.lockBytes(plain(n), me));
+  }
+  for (const n of [1, 65537]) {
+    writeFileSync(join(out, `pw-${n}.plk`), await P.lockBytes(plain(n), { password: PASSWORD }));
+  }
+  const msg = await P.lockBytes(new TextEncoder().encode("Hello from the browser ✓"), { password: PASSWORD });
+  writeFileSync(join(out, "message.txt"), P.armor(msg));
+  writeFileSync(join(out, "sealed-identity.plk"), await P.sealIdentity(id, PASSWORD));
+  console.log("wrote", out);
+}
+
+console.log(`${passed} passed`);

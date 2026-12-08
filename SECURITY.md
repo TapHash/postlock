@@ -11,30 +11,43 @@ the next deploy.
 
 ## What Postlock is
 
-Postlock is a user-friendly wrapper around the [age](https://age-encryption.org/v1) file
-encryption format. It contains **no cryptographic code of its own**:
+Postlock seals every file behind **two independent encryption layers**, each with its own
+random keys:
 
-- Desktop: [`filippo.io/age`](https://github.com/FiloSottile/age) v1.4.0 (Go), the reference
-  implementation, with its post-quantum hybrid recipients.
-- Browser: [`age-encryption`](https://github.com/FiloSottile/typage) 0.3.1 (TypeScript, by the
-  same author), built on the [noble](https://paulmillr.com/noble/) libraries.
+| | Outer layer (PLK1) | Inner layer (age v1) |
+|---|---|---|
+| Key mode | ML-KEM-1024 (FIPS 203, category 5) | X-Wing: ML-KEM-768 + X25519 |
+| Password mode | Argon2id, 256 MiB, 3 passes, 4 lanes | scrypt, N=2^18, r=8 |
+| File key | 256 bits | 128 bits |
+| Payload | AES-256-GCM, 64 KiB STREAM chunks | ChaCha20-Poly1305, 64 KiB STREAM chunks |
+| Integrity | HMAC-SHA-512 header MAC, HKDF-SHA-512 | HMAC-SHA-256 header MAC, HKDF-SHA-256 |
+| Code | Postlock (`desktop/internal/plk`, `web/public/assets/plk.js`) | [`filippo.io/age`](https://github.com/FiloSottile/age) v1.4.0, [`age-encryption`](https://github.com/FiloSottile/typage) 0.3.1 |
 
-### Algorithms (all from age)
+Byte-level spec: [docs/FORMAT.md](docs/FORMAT.md).
 
-| Purpose | Algorithm |
-|---|---|
-| File key | 128 bits from the OS CSPRNG, fresh per file |
-| Password mode | scrypt N=2^18, r=8, p=1 wraps the file key with ChaCha20-Poly1305 |
-| Key mode | HPKE with the X-Wing KEM (ML-KEM-768 + X25519), HKDF-SHA-256, ChaCha20-Poly1305 |
-| Header integrity | HMAC-SHA-256 keyed from the file key |
-| Payload | ChaCha20-Poly1305, 64 KiB chunks, STREAM construction (detects truncation and reordering) |
+Postlock implements no cryptographic primitives. Desktop primitives come from Go's standard
+library (crypto/mlkem, crypto/aes, crypto/cipher, crypto/hkdf, crypto/hmac, crypto/sha512) and
+golang.org/x/crypto/argon2; browser primitives from the audited noble libraries and the
+browser's WebCrypto (AES-GCM).
 
-Post-quantum reasoning: Shor's algorithm breaks X25519 but not ML-KEM; X-Wing stays secure
-if either component does. Grover's algorithm gives at most a quadratic speed-up against
-symmetric keys and doesn't parallelize well; NIST defines its first post-quantum security
-category by the cost of breaking AES-128, the same key size as age's file keys. Postlock refuses classic `age1…` (X25519-only) and SSH recipients,
-because mixing them in would defeat the post-quantum protection (age itself also refuses to
-mix them).
+### Post-quantum reasoning
+
+- **Key mode:** every path to the data goes through a lattice KEM. An attacker must break
+  ML-KEM-1024 (outer) and the X-Wing combination of ML-KEM-768 and X25519 (inner). A quantum
+  computer running Shor's algorithm breaks X25519, but X25519 alone unlocks nothing: it is one
+  of two inputs to the inner key, next to ML-KEM-768.
+- **Password mode:** only symmetric cryptography. Grover's algorithm at best halves effective
+  key length and parallelizes poorly; 256-bit outer keys keep 128-bit security against it.
+- Classic-only keys (X25519 `age1…`, SSH) are refused.
+
+### Status
+
+The outer format is new and has **not yet had an independent audit**. It deliberately mirrors
+age's analyzed design (random file key, per-recipient wrapping, header MAC, STREAM payload) and
+is tested by unit tests, fuzzing, tamper/truncation tests, and byte-for-byte cross-checks
+between the Go and JavaScript implementations. Because the inner age layer uses independent
+keys, a flaw in the outer layer can't weaken the inner one. An external review is the
+recommended next step before promoting Postlock for high-risk use.
 
 ## Threat model
 
@@ -51,7 +64,8 @@ causes unlocking to fail rather than produce altered data.
   second and 256 MiB of memory, but only length and randomness truly help. Postlock enforces
   a 12-character minimum and offers 125-bit generated passwords.
 - Loss of the password or key. There is no recovery, escrow or backdoor.
-- Metadata of single files: the file name stays visible and the size is roughly preserved.
+- Metadata of single files: the file name stays visible and the size is roughly preserved
+  (plus about 0.4–3.5 KB of headers).
   Locking a folder hides names, sizes and structure inside the archive.
 - Remnants of deleted originals. "Remove originals" deletes files only after verification,
   but deletion isn't secure erasure, especially on SSDs, copy-on-write filesystems and synced
@@ -69,10 +83,8 @@ core (`desktop/internal/core`) is built and tested around that:
   is fsynced, and is committed with a hard link (atomic create-if-absent) or a checked rename.
   Name clashes get `name (1).ext`.
 - **Verifies every locked file.** After writing, it re-reads the file from disk and decrypts
-  it with the file key captured during encryption (`age.NewInjectedFileKeyIdentity`),
-  checking the header MAC and every chunk, then compares a SHA-256 of the plaintext with what
-  was read. The capturing wrapper forwards age's recipient labels, so age's mixing rules still
-  apply.
+  both layers with the file keys captured during encryption, checking both header MACs and
+  every chunk of both layers, then compares a SHA-256 of the plaintext with what was read.
 - **Removes originals only when safe:** after verification, only if the user asked, and only
   if the file's size and modification time are unchanged. For folders it removes exactly the
   files it archived; anything new is kept.
@@ -83,11 +95,13 @@ core (`desktop/internal/core`) is built and tested around that:
   and the result is moved into place only after the entire archive authenticated.
 - **Protects your key from you.** It refuses to lock the key folder or any folder containing
   it, your whole home folder, or a drive root.
-- **Key storage.** The private key is stored as a passphrase-protected age identity file
-  (scrypt), mode 0600, in the user's config folder. It's a standard file that `age -d -i`
-  accepts, so backups work without Postlock.
+- **Key storage.** The private key file (both key pairs) is itself a Postlock password file
+  (Argon2id + scrypt, two layers), mode 0600, in the user's config folder. Public keys carry
+  a checksum so a truncated copy is rejected instead of silently failing.
 - **Minimal dependencies:** age, golang.org/x/{crypto,sys,term}, and zenity for dialogs. No
   cgo. Builds are reproducible (`-trimpath`, fixed build ID and timestamps).
+- **Hostile input:** headers are bounds-checked before any work (recipient count, Argon2id
+  memory capped at 1 GiB), armored text is capped at 64 MiB, and the decoder is fuzzed.
 - **Right-click integration** writes only per-user entries (HKCU on Windows, ~/.local on
   Linux), marks every file it creates, and removes exactly those on uninstall. Shortcut
   creation passes paths to PowerShell through environment variables, never through the
@@ -95,26 +109,33 @@ core (`desktop/internal/core`) is built and tested around that:
 
 ## Web app trust model
 
-The web app performs all cryptography in the browser tab:
+The web app performs all cryptography in the browser tab. The server (`server.mjs`) only hands
+out the files in `web/public`: it has no dependencies (Node built-ins only), loads those files
+into memory at startup and answers from that fixed table, so no request can reach the
+filesystem; it accepts only GET and HEAD and sets the headers below on every response.
 
 - Content Security Policy: `connect-src 'none'` (no fetch, XHR, WebSocket or beacons),
   `form-action 'none'`, `script-src 'self'` with no inline code or eval, Trusted Types
   required, framing forbidden. CI fails if any page gains inline scripts, styles or handlers.
 - No analytics, cookies, storage, third-party scripts or fonts. Keys are never stored.
-- `vendor/age.js` is rebuilt from pinned, signature-checked npm packages in CI and must
+- `vendor/pqlib.js` is rebuilt from pinned, signature-checked npm packages in CI and must
   match the committed file byte for byte.
 
 The inherent limit of any web crypto app: **you trust the server each time you load the
 page.** Someone who controls the hosting account or the repository could serve modified
-code. For sensitive files use the desktop app, or run the site yourself (`node web/serve.mjs`
-or any static host); the files in `web/public` are exactly what's deployed.
+code. For sensitive files use the desktop app, or run the site yourself (`npm start`, or any
+static host serving `web/public`); the files in `web/public` are exactly what's deployed.
 
 ## Verifying releases
 
-Release archives are built by GitHub Actions from a tagged commit. Each release has a
-`SHA256SUMS` file and a signed SLSA build provenance attestation:
+Release archives are built by GitHub Actions from a tagged commit and published as
+**immutable releases** (assets and tag can't be changed afterwards). Each release has a
+`SHA256SUMS` file, a signed SLSA build provenance attestation per archive, and GitHub's
+release attestation:
 
 ```sh
+gh release verify v1.0.0 --repo YOUR_GITHUB/postlock
+gh release verify-asset v1.0.0 postlock-linux-amd64.tar.gz --repo YOUR_GITHUB/postlock
 gh attestation verify postlock-linux-amd64.tar.gz --repo YOUR_GITHUB/postlock
 sha256sum -c SHA256SUMS --ignore-missing
 ```

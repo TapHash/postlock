@@ -3,7 +3,6 @@ package core
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -14,129 +13,67 @@ import (
 	"runtime"
 	"strings"
 
-	"filippo.io/age"
-	"filippo.io/age/armor"
+	"postlock/internal/plk"
 )
 
 // ErrWrongSecret means the password or key doesn't open this file.
 var ErrWrongSecret = errors.New("wrong password or key for this file")
 
+// ErrNotLocked means the file isn't a Postlock file.
+var ErrNotLocked = errors.New("not a Postlock (.plk) file")
+
 // UnlockOptions control decryption.
 type UnlockOptions struct {
-	// Extract unpacks locked folders (.tar.age) back into a folder.
+	// Extract unpacks locked folders (.tar.plk) back into a folder.
 	Extract bool
 	// AutoRename picks "name (1).ext" instead of failing if the output exists.
 	AutoRename bool
-	// RemoveEncrypted deletes the .age file after a successful unlock.
+	// RemoveEncrypted deletes the .plk file after a successful unlock.
 	RemoveEncrypted bool
 	// Progress, if set, is called as encrypted bytes are processed.
 	Progress func(done, total int64)
 }
 
-// Kind is how a file was locked.
+// Kind is what a file needs to be unlocked.
 type Kind int
 
 const (
-	KindNotAge     Kind = iota // not an age file
-	KindPassword               // scrypt (password)
-	KindPQKey                  // hybrid ML-KEM-768 + X25519 (age1pq1…)
-	KindClassicKey             // classic X25519 only (not post-quantum)
-	KindOther                  // SSH keys, plugins, hardware tags…
+	KindNotLocked Kind = iota
+	KindPassword
+	KindKey
 )
 
 func (k Kind) String() string {
 	switch k {
 	case KindPassword:
 		return "password"
-	case KindPQKey:
+	case KindKey:
 		return "post-quantum key"
-	case KindClassicKey:
-		return "classic (non-post-quantum) key"
-	case KindOther:
-		return "other age key type"
 	}
-	return "not an age file"
+	return "not a Postlock file"
 }
 
-// openAge returns a reader over the binary age file, transparently removing
-// ASCII armor if present.
-func openAge(r io.Reader) (io.Reader, error) {
-	br := bufio.NewReaderSize(r, 64*1024)
-	// Skip leading whitespace that copy/paste often adds.
-	for {
-		b, err := br.Peek(1)
-		if err != nil {
-			return br, nil // empty or short: let age report the error
-		}
-		if b[0] != ' ' && b[0] != '\t' && b[0] != '\r' && b[0] != '\n' {
-			break
-		}
-		br.ReadByte()
-	}
-	if head, _ := br.Peek(len(armor.Header)); string(head) == armor.Header {
-		return armor.NewReader(br), nil
-	}
-	return br, nil
-}
-
-// InspectReader reads only the header to learn how a file was locked.
-// It is used to decide what to ask the user for; it decrypts nothing.
+// InspectReader reads only the outer header to learn what a file needs.
 func InspectReader(r io.Reader) (Kind, error) {
-	ar, err := openAge(r)
+	src, err := maybeUnarmor(r)
 	if err != nil {
-		return KindNotAge, err
+		return KindNotLocked, nil
 	}
-	br := bufio.NewReader(io.LimitReader(ar, 256*1024))
-	first, err := br.ReadString('\n')
-	if err != nil || first != "age-encryption.org/v1\n" {
-		return KindNotAge, nil
+	k, err := plk.Inspect(src)
+	if err != nil {
+		return KindNotLocked, nil
 	}
-	kind := KindNotAge
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return KindNotAge, nil
-		}
-		if strings.HasPrefix(line, "---") {
-			break
-		}
-		if !strings.HasPrefix(line, "-> ") {
-			continue
-		}
-		typ := strings.Fields(line[3:])
-		if len(typ) == 0 {
-			continue
-		}
-		var k Kind
-		switch typ[0] {
-		case "scrypt":
-			k = KindPassword
-		case "mlkem768x25519":
-			k = KindPQKey
-		case "X25519":
-			k = KindClassicKey
-		default:
-			// Grease stanzas (random types) are ignored; anything else is "other".
-			if strings.HasSuffix(typ[0], "-grease") {
-				continue
-			}
-			k = KindOther
-		}
-		if kind == KindNotAge || k == KindPQKey || k == KindPassword {
-			kind = k
-		}
+	if k == plk.KindPassword {
+		return KindPassword, nil
 	}
-	if kind == KindNotAge {
-		kind = KindOther
-	}
-	return kind, nil
+	return KindKey, nil
 }
 
-// Inspect reports how the file at path was locked.
+// Inspect reports what the file at path needs to be unlocked.
 func Inspect(p string) (Kind, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return KindNotAge, err
+		return KindNotLocked, err
 	}
 	defer f.Close()
 	return InspectReader(f)
@@ -156,12 +93,9 @@ func plainName(name string) string {
 }
 
 // Unlock decrypts src next to itself. Output only appears once the entire
-// file has been authenticated; on any error nothing is left behind.
-func Unlock(src string, identities []age.Identity, o UnlockOptions) (Result, error) {
+// file (both layers) has been authenticated; on any error nothing is left behind.
+func Unlock(src string, opener Opener, o UnlockOptions) (Result, error) {
 	res := Result{Src: src}
-	if len(identities) == 0 {
-		return res, errors.New("no password or key given")
-	}
 	fi, err := os.Stat(src)
 	if err != nil {
 		return res, err
@@ -176,15 +110,10 @@ func Unlock(src string, identities []age.Identity, o UnlockOptions) (Result, err
 	defer f.Close()
 
 	cr := &countingReader{r: f, total: fi.Size(), fn: o.Progress}
-	ar, err := openAge(cr)
+	r, err := openLayers(cr, opener)
 	if err != nil {
-		return res, err
-	}
-	r, err := age.Decrypt(ar, identities...)
-	if err != nil {
-		var nm *age.NoIdentityMatchError
-		if errors.As(err, &nm) {
-			return res, ErrWrongSecret
+		if errors.Is(err, ErrWrongSecret) || errors.Is(err, ErrNotLocked) {
+			return res, err
 		}
 		return res, fmt.Errorf("%s: %w", filepath.Base(src), err)
 	}
@@ -369,21 +298,4 @@ func safeArchivePath(name string) (string, error) {
 		return bad()
 	}
 	return local, nil
-}
-
-// decryptSmall decrypts a small in-memory age file (used for key files).
-func decryptSmall(data []byte, ids ...age.Identity) ([]byte, error) {
-	ar, err := openAge(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	r, err := age.Decrypt(ar, ids...)
-	if err != nil {
-		var nm *age.NoIdentityMatchError
-		if errors.As(err, &nm) {
-			return nil, ErrWrongSecret
-		}
-		return nil, err
-	}
-	return io.ReadAll(io.LimitReader(r, 1<<20))
 }

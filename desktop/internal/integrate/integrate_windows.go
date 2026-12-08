@@ -22,7 +22,7 @@ const (
 	progID       = "Postlock.LockedFile"
 	fileVerb     = `Software\Classes\*\shell\Postlock.Lock`
 	dirVerb      = `Software\Classes\Directory\shell\Postlock.Lock`
-	extKey       = `Software\Classes\.age`
+	extKey       = `Software\Classes\.plk`
 	progIDKey    = `Software\Classes\` + progID
 	installSub   = `Programs\Postlock`
 	lockLnk      = "Postlock - Lock.lnk"
@@ -43,7 +43,7 @@ func Installed() bool {
 
 func InstalledMessage() string {
 	return "Done. Right-click a file or folder and choose \"Lock with Postlock\" " +
-		"(on Windows 11 it's under \"Show more options\"). Double-click a .age file to unlock it.\n\n" +
+		"(on Windows 11 it's under \"Show more options\"). Double-click a .plk file to unlock it.\n\n" +
 		"To lock many files at once: select them, right-click → Send to → Postlock - Lock."
 }
 
@@ -154,7 +154,7 @@ func Install() error {
 			return fmt.Errorf("registry: %w", err)
 		}
 	}
-	// Become the default for .age only if nothing else claimed it.
+	// Become the default for .plk only if nothing else claimed it.
 	if k, err := registry.OpenKey(registry.CURRENT_USER, extKey, registry.QUERY_VALUE|registry.SET_VALUE); err == nil {
 		if cur, _, err := k.GetStringValue(""); err != nil || cur == "" {
 			k.SetStringValue("", progID)

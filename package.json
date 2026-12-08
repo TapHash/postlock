@@ -1,0 +1,16 @@
+{
+  "name": "postlock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Two-layer post-quantum encryption for everyday files. Website server (no dependencies).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs --dev",
+    "test": "node web/test/server.mjs && node web/check-site.mjs && node web/test/interop.mjs"
+  }
+}

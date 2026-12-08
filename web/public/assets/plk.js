@@ -1,0 +1,452 @@
+// Postlock file format for the browser: the same two independent layers as
+// the desktop app (see docs/FORMAT.md).
+//
+//   outer: PLK1, ML-KEM-1024 or Argon2id, AES-256-GCM (WebCrypto), 256-bit keys
+//   inner: age v1 (typage), X-Wing (ML-KEM-768 + X25519) or scrypt, ChaCha20-Poly1305
+//
+// Primitives come from vendor/pqlib.js (noble + typage) and the browser's
+// WebCrypto. This file only arranges them; it's tested byte-for-byte against
+// the Go implementation (web/test/interop.mjs).
+(() => {
+  "use strict";
+  const L = globalThis.pqlib;
+  if (!L) return;
+
+  const te = new TextEncoder();
+  const td = new TextDecoder();
+  const subtle = globalThis.crypto.subtle;
+
+  const MAGIC = te.encode("POSTLOCK");
+  const VERSION = 1, KIND_PASSWORD = 1, KIND_KEYS = 2;
+  const FILE_KEY = 32, SALT = 32, WRAPPED = 48, MAC = 32;
+  const EK = 1568, CT = 1568, SEED = 64;
+  const CHUNK = 64 * 1024, TAG = 16, ENC_CHUNK = CHUNK + TAG;
+  const MAX_RECIPIENTS = 16;
+  const ARGON = { m: 256 * 1024, t: 3, p: 4 };
+  const ARGON_LIMITS = { m: 1024 * 1024, t: 10, p: 16 };
+  const PUB_PREFIX = "plk1", SECRET_PREFIX = "POSTLOCK-SECRET-KEY-1";
+  const ARMOR_BEGIN = "-----BEGIN POSTLOCK MESSAGE-----", ARMOR_END = "-----END POSTLOCK MESSAGE-----";
+
+  class PostlockError extends Error {
+    constructor(code, message) { super(message); this.code = code; }
+  }
+  const wrong = () => new PostlockError("wrong-secret", "Wrong password or key for this file.");
+  const damaged = (m) => new PostlockError("damaged", m || "This file is damaged, incomplete, or was changed after it was locked.");
+
+  // ------------------------------------------------------------ byte helpers
+
+  function concat(...parts) {
+    let n = 0;
+    for (const p of parts) n += p.length;
+    const out = new Uint8Array(n);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  const u32be = (n) => new Uint8Array([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+  const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+  function equal(a, b) {
+    if (a.length !== b.length) return false;
+    let d = 0;
+    for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i];
+    return d === 0;
+  }
+  const checksum = (prefix, payload) => L.sha256(concat(te.encode(prefix), payload)).subarray(0, 4);
+  const hkdf = (ikm, salt, info) => L.hkdf(L.sha512, ikm, salt, te.encode(info), 32);
+
+  async function aes(key, usage) {
+    return subtle.importKey("raw", key, { name: "AES-GCM" }, false, [usage]);
+  }
+  async function seal(key, nonce, data, aad) {
+    const k = await aes(key, "encrypt");
+    const params = { name: "AES-GCM", iv: nonce, tagLength: 128 };
+    if (aad) params.additionalData = aad;
+    return new Uint8Array(await subtle.encrypt(params, k, data));
+  }
+  async function open(key, nonce, data, aad) {
+    const k = await aes(key, "decrypt");
+    const params = { name: "AES-GCM", iv: nonce, tagLength: 128 };
+    if (aad) params.additionalData = aad;
+    return new Uint8Array(await subtle.decrypt(params, k, data));
+  }
+  const ZERO_NONCE = new Uint8Array(12);
+
+  // ------------------------------------------------------------------- keys
+
+  // A Postlock key = ML-KEM-1024 (outer) + X-Wing age key (inner).
+  async function generateIdentity() {
+    const seed = random(SEED);
+    const inner = await L.generateHybridIdentity();
+    return identityFromParts(seed, inner);
+  }
+
+  async function identityFromParts(seed, inner) {
+    const { publicKey, secretKey } = L.ml_kem1024.keygen(seed);
+    const innerPub = await L.identityToRecipient(inner);
+    const text = inner + "\n" + SECRET_PREFIX + L.base64urlnopad.encode(concat(seed, checksum(SECRET_PREFIX, seed))) + "\n";
+    return { text, seed, outerSecret: secretKey, outerPublic: publicKey, inner, innerPub, publicKey: encodePublicKey(publicKey, innerPub) };
+  }
+
+  function encodePublicKey(ek, innerPub) {
+    const payload = concat(ek, te.encode(innerPub));
+    return PUB_PREFIX + L.base64urlnopad.encode(concat(payload, checksum(PUB_PREFIX, payload)));
+  }
+
+  function parsePublicKey(s) {
+    s = String(s).trim();
+    if (s.startsWith("age1")) throw new PostlockError("bad-key", "That’s an age key, not a Postlock key. Ask for their plk1… public key.");
+    if (s.startsWith("ssh-")) throw new PostlockError("bad-key", "SSH keys aren’t post-quantum. Ask for a plk1… public key.");
+    if (s.startsWith(SECRET_PREFIX) || s.startsWith("AGE-SECRET-KEY")) throw new PostlockError("bad-key", "That’s a private key! Never share it. Use a public key (plk1…) instead.");
+    if (!s.startsWith(PUB_PREFIX)) throw new PostlockError("bad-key", "A Postlock public key starts with plk1.");
+    let raw;
+    try { raw = L.base64urlnopad.decode(s.slice(PUB_PREFIX.length)); } catch { raw = null; }
+    if (!raw || raw.length < EK + 7 + 4) throw new PostlockError("bad-key", "That public key is incomplete or damaged. Copy it again.");
+    const payload = raw.subarray(0, raw.length - 4);
+    if (!equal(raw.subarray(raw.length - 4), checksum(PUB_PREFIX, payload))) {
+      throw new PostlockError("bad-key", "That public key is incomplete or damaged. Copy it again.");
+    }
+    const innerPub = td.decode(payload.subarray(EK));
+    if (!/^age1pq1[0-9a-z]+$/.test(innerPub)) throw new PostlockError("bad-key", "That public key is damaged.");
+    return { ek: payload.slice(0, EK), innerPub, text: s };
+  }
+
+  async function parseIdentityText(text) {
+    let seed = null, inner = null;
+    for (let line of String(text).split(/\r?\n/)) {
+      line = line.trim();
+      if (line.startsWith(SECRET_PREFIX)) {
+        if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
+        let raw;
+        try { raw = L.base64urlnopad.decode(line.slice(SECRET_PREFIX.length)); } catch { raw = null; }
+        if (!raw || raw.length !== SEED + 4 || !equal(raw.subarray(SEED), checksum(SECRET_PREFIX, raw.subarray(0, SEED)))) {
+          throw new PostlockError("bad-key", "The key file is damaged.");
+        }
+        seed = raw.slice(0, SEED);
+      } else if (line.startsWith("AGE-SECRET-KEY-PQ-1")) {
+        if (inner) throw new PostlockError("bad-key", "The key file contains more than one key.");
+        inner = line;
+      } else if (line.startsWith("AGE-SECRET-KEY-1")) {
+        throw new PostlockError("bad-key", "That’s a classic age key, not a Postlock key.");
+      }
+    }
+    if (!seed || !inner) throw new PostlockError("bad-key", "No Postlock key found. A key file has both a POSTLOCK-SECRET-KEY-1 and an AGE-SECRET-KEY-PQ-1 line.");
+    try {
+      return await identityFromParts(seed, inner);
+    } catch {
+      throw new PostlockError("bad-key", "The key file is damaged.");
+    }
+  }
+
+  // ------------------------------------------------------------ outer header
+
+  function prefix(kind, extra) {
+    return concat(MAGIC, new Uint8Array([VERSION, kind]), extra);
+  }
+
+  async function argon(password, salt, m, t, p) {
+    return L.argon2idAsync(te.encode(password), salt, { m, t, p, dkLen: 32, maxmem: 2 ** 30, asyncTick: 10 });
+  }
+
+  async function headerMac(fileKey, raw) {
+    return L.hmac(L.sha512, hkdf(fileKey, undefined, "postlock/v1 header"), raw).subarray(0, MAC);
+  }
+
+  // Builds the outer header; returns { header, payloadKey }.
+  async function buildHeader(secret) {
+    const fileKey = random(FILE_KEY);
+    let raw;
+    if (secret.password != null) {
+      const salt = random(SALT);
+      const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
+      const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
+      raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
+      kek.fill(0);
+    } else {
+      const keys = secret.keys;
+      if (!keys.length || keys.length > MAX_RECIPIENTS) throw new PostlockError("bad-key", `Use 1 to ${MAX_RECIPIENTS} public keys.`);
+      const p = prefix(KIND_KEYS, new Uint8Array([keys.length]));
+      const parts = [p];
+      for (const k of keys) {
+        const { cipherText, sharedSecret } = L.ml_kem1024.encapsulate(k.ek);
+        const kek = hkdf(sharedSecret, undefined, "postlock/v1 mlkem1024");
+        sharedSecret.fill(0);
+        parts.push(cipherText, await seal(kek, ZERO_NONCE, fileKey, concat(p, cipherText)));
+        kek.fill(0);
+      }
+      raw = concat(...parts);
+    }
+    const salt = random(SALT);
+    const header = concat(raw, await headerMac(fileKey, raw), salt);
+    const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
+    fileKey.fill(0);
+    return { header, payloadKey };
+  }
+
+  // Returns the total header length (including MAC and payload salt) from
+  // its first 11 bytes, or null if this isn't a Postlock file.
+  function headerLength(start) {
+    if (start.length < 11 || !equal(start.subarray(0, 8), MAGIC)) return null;
+    if (start[8] !== VERSION) throw new PostlockError("version", "This file needs a newer version of Postlock.");
+    if (start[9] === KIND_PASSWORD) return 10 + 6 + SALT + WRAPPED + MAC + SALT;
+    if (start[9] === KIND_KEYS) {
+      const n = start[10];
+      if (n < 1 || n > MAX_RECIPIENTS) throw damaged("This file’s header is damaged.");
+      return 11 + n * (CT + WRAPPED) + MAC + SALT;
+    }
+    throw damaged("This file’s header is damaged.");
+  }
+
+  function kindOf(start) {
+    if (headerLength(start) == null) return null;
+    return start[9] === KIND_PASSWORD ? "password" : "key";
+  }
+
+  // Finds the file key with the opener; returns the payload key.
+  async function openHeader(h, opener) {
+    const raw = h.subarray(0, h.length - MAC - SALT);
+    const mac = h.subarray(h.length - MAC - SALT, h.length - SALT);
+    const salt = h.subarray(h.length - SALT);
+    let fileKey = null;
+    if (h[9] === KIND_PASSWORD) {
+      if (opener.password == null) throw wrong();
+      const view = new DataView(h.buffer, h.byteOffset);
+      const m = view.getUint32(10), t = h[14], p = h[15];
+      if (p < 1 || p > ARGON_LIMITS.p || t < 1 || t > ARGON_LIMITS.t || m < 8 * p || m > ARGON_LIMITS.m) {
+        throw damaged("This file asks for unsupported password settings.");
+      }
+      const kek = await argon(opener.password, h.subarray(16, 48), m, t, p);
+      try { fileKey = await open(kek, ZERO_NONCE, h.subarray(48, 48 + WRAPPED), h.subarray(0, 48)); } catch { fileKey = null; }
+      kek.fill(0);
+    } else {
+      const n = h[10];
+      const p = h.subarray(0, 11);
+      outer: for (const id of opener.identities || []) {
+        for (let i = 0; i < n; i++) {
+          const off = 11 + i * (CT + WRAPPED);
+          const ct = h.subarray(off, off + CT);
+          const ss = L.ml_kem1024.decapsulate(ct, id.outerSecret);
+          const kek = hkdf(ss, undefined, "postlock/v1 mlkem1024");
+          ss.fill(0);
+          try {
+            fileKey = await open(kek, ZERO_NONCE, h.subarray(off + CT, off + CT + WRAPPED), concat(p, ct));
+            break outer;
+          } catch { fileKey = null; } finally { kek.fill(0); }
+        }
+      }
+    }
+    if (!fileKey) throw wrong();
+    if (!equal(await headerMac(fileKey, raw), mac)) throw damaged("This file’s header was changed after it was locked.");
+    const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
+    fileKey.fill(0);
+    return payloadKey;
+  }
+
+  // --------------------------------------------------------------- payload
+
+  function nonceFor(counter, last) {
+    const n = new Uint8Array(12);
+    let c = counter;
+    for (let i = 10; i >= 0 && c > 0; i--) { n[i] = c % 256; c = Math.floor(c / 256); }
+    n[11] = last ? 1 : 0;
+    return n;
+  }
+
+  // Encrypts a stream of age bytes into STREAM chunks.
+  function encryptStream(payloadKey) {
+    let keyP = aes(payloadKey, "encrypt");
+    let buf = new Uint8Array(CHUNK), len = 0, counter = 0;
+    const sealChunk = async (data, last) => {
+      const k = await keyP;
+      const out = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonceFor(counter++, last), tagLength: 128 }, k, data));
+      return out;
+    };
+    return new TransformStream({
+      async transform(chunk, ctl) {
+        let off = 0;
+        while (off < chunk.length) {
+          if (len === CHUNK) { ctl.enqueue(await sealChunk(buf, false)); len = 0; }
+          const n = Math.min(CHUNK - len, chunk.length - off);
+          buf.set(chunk.subarray(off, off + n), len);
+          len += n; off += n;
+        }
+      },
+      async flush(ctl) {
+        ctl.enqueue(await sealChunk(buf.subarray(0, len), true));
+        buf.fill(0);
+        payloadKey.fill(0);
+      },
+    });
+  }
+
+  // Decrypts STREAM chunks. Holds back each chunk until it knows whether
+  // more data follows, so the "last chunk" flag is always checked.
+  function decryptStream(payloadKey) {
+    const keyP = aes(payloadKey, "decrypt");
+    payloadKey.fill(0);
+    let pending = new Uint8Array(0), counter = 0;
+    const openChunk = async (data, last) => {
+      const k = await keyP;
+      try {
+        return new Uint8Array(await subtle.decrypt({ name: "AES-GCM", iv: nonceFor(counter++, last), tagLength: 128 }, k, data));
+      } catch {
+        throw damaged();
+      }
+    };
+    return new TransformStream({
+      async transform(chunk, ctl) {
+        pending = pending.length ? concat(pending, chunk) : chunk;
+        let off = 0;
+        while (pending.length - off > ENC_CHUNK) {
+          ctl.enqueue(await openChunk(pending.subarray(off, off + ENC_CHUNK), false));
+          off += ENC_CHUNK;
+        }
+        pending = pending.slice(off);
+      },
+      async flush(ctl) {
+        if (pending.length < TAG) throw damaged();
+        if (pending.length === TAG && counter > 0) throw damaged();
+        ctl.enqueue(await openChunk(pending, true));
+      },
+    });
+  }
+
+  // ------------------------------------------------------------ both layers
+
+  function innerEncrypter(secret) {
+    const e = new L.Encrypter();
+    if (secret.password != null) e.setPassphrase(secret.password);
+    else for (const k of secret.keys) e.addRecipient(k.innerPub);
+    return e;
+  }
+
+  function checkSecret(secret) {
+    if (secret.password != null && secret.keys && secret.keys.length) throw new PostlockError("bad-secret", "A password can’t be combined with keys.");
+    if (secret.password == null && !(secret.keys && secret.keys.length)) throw new PostlockError("bad-secret", "Enter a password or a public key.");
+  }
+
+  // Locks a Blob/File. Returns a Blob holding the complete .plk file.
+  async function lockBlob(blob, secret) {
+    checkSecret(secret);
+    const { header, payloadKey } = await buildHeader(secret);
+    const inner = await innerEncrypter(secret).encrypt(blob.stream());
+    const outer = inner.pipeThrough(encryptStream(payloadKey));
+    const body = await new Response(outer).blob();
+    return new Blob([header, body], { type: "application/octet-stream" });
+  }
+
+  async function lockBytes(bytes, secret) {
+    return new Uint8Array(await (await lockBlob(new Blob([bytes]), secret)).arrayBuffer());
+  }
+
+  // Inspects the first bytes of a file (binary or armored).
+  async function inspectBlob(blob) {
+    const head = new Uint8Array(await blob.slice(0, 256).arrayBuffer());
+    if (isArmored(td.decode(head))) {
+      if (blob.size > 64 * 1024 * 1024) throw new PostlockError("too-large", "This text-armored file is too large. Use the desktop app.");
+      const bytes = unarmor(await blob.text());
+      return { kind: kindOf(bytes.subarray(0, 11)), blob: new Blob([bytes]) };
+    }
+    return { kind: kindOf(head.subarray(0, 11)), blob };
+  }
+
+  // Unlocks a Blob. The returned Blob only exists if both layers
+  // authenticated completely; otherwise this throws.
+  async function unlockBlob(blob, opener) {
+    const start = new Uint8Array(await blob.slice(0, 11).arrayBuffer());
+    const hl = headerLength(start);
+    if (hl == null) throw new PostlockError("not-postlock", "This isn’t a Postlock file.");
+    const header = new Uint8Array(await blob.slice(0, hl).arrayBuffer());
+    if (header.length !== hl) throw damaged();
+    const payloadKey = await openHeader(header, opener);
+    const outerPlain = blob.slice(hl).stream().pipeThrough(decryptStream(payloadKey));
+
+    const d = new L.Decrypter();
+    if (opener.password != null) d.addPassphrase(opener.password);
+    for (const id of opener.identities || []) d.addIdentity(id.inner);
+    let inner;
+    try {
+      inner = await d.decrypt(outerPlain);
+    } catch (err) {
+      if (err instanceof PostlockError) throw err;
+      if (/no identity matched/i.test(String(err && err.message))) throw wrong();
+      throw damaged();
+    }
+    try {
+      return await new Response(inner).blob();
+    } catch (err) {
+      if (err instanceof PostlockError) throw err;
+      throw damaged();
+    }
+  }
+
+  async function unlockBytes(bytes, opener) {
+    return new Uint8Array(await (await unlockBlob(new Blob([bytes]), opener)).arrayBuffer());
+  }
+
+  // ------------------------------------------------------------------ armor
+
+  function armor(bytes) {
+    const enc = L.base64.encode(bytes);
+    const lines = [];
+    for (let i = 0; i < enc.length; i += 64) lines.push(enc.slice(i, i + 64));
+    return [ARMOR_BEGIN, ...lines, ARMOR_END].join("\n") + "\n";
+  }
+
+  function isArmored(text) {
+    return String(text).trimStart().startsWith(ARMOR_BEGIN);
+  }
+
+  function unarmor(text) {
+    const all = String(text).trim().replace(/\r\n/g, "\n").split("\n");
+    if (all.length < 2 || all[0].trim() !== ARMOR_BEGIN || all[all.length - 1].trim() !== ARMOR_END) {
+      throw new PostlockError("bad-armor", "Copy the whole message, including the BEGIN and END lines.");
+    }
+    const lines = all.slice(1, -1).map((l) => l.replace(/[ \t]+$/, ""));
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].length > 64 || (i < lines.length - 1 && lines[i].length !== 64)) {
+        throw new PostlockError("bad-armor", "This locked message was changed or isn’t complete.");
+      }
+    }
+    try {
+      return L.base64.decode(lines.join(""));
+    } catch {
+      throw new PostlockError("bad-armor", "This locked message was changed or isn’t complete.");
+    }
+  }
+
+  // -------------------------------------------------------------- key files
+
+  async function sealIdentity(identity, passphrase) {
+    const plain = `# Postlock key: two independent post-quantum key pairs. Keep it secret.\n# created: ${new Date().toISOString().replace(/\.\d+Z$/, "Z")}\n# public key: ${identity.publicKey}\n${identity.text}`;
+    return armor(await lockBytes(te.encode(plain), { password: passphrase }));
+  }
+
+  // Returns { sealed: boolean } for a key file's bytes.
+  async function keyFileInfo(bytes) {
+    const { kind } = await inspectBlob(new Blob([bytes]));
+    return { sealed: kind === "password" };
+  }
+
+  async function loadIdentity(bytes, passphrase) {
+    const { kind, blob } = await inspectBlob(new Blob([bytes]));
+    if (kind === "password") {
+      if (!passphrase) throw new PostlockError("need-passphrase", "Enter the key file’s passphrase.");
+      let plain;
+      try {
+        plain = await unlockBytes(new Uint8Array(await blob.arrayBuffer()), { password: passphrase });
+      } catch (err) {
+        if (err.code === "wrong-secret") throw new PostlockError("wrong-secret", "Wrong passphrase for the key file.");
+        throw err;
+      }
+      return parseIdentityText(td.decode(plain));
+    }
+    return parseIdentityText(td.decode(bytes));
+  }
+
+  globalThis.Postlock = Object.freeze({
+    PostlockError, generateIdentity, parsePublicKey, parseIdentityText,
+    lockBlob, lockBytes, unlockBlob, unlockBytes, inspectBlob,
+    armor, unarmor, isArmored, sealIdentity, loadIdentity, keyFileInfo,
+    ARGON,
+  });
+})();

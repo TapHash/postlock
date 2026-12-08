@@ -10,7 +10,8 @@
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/site.css">
-  <script src="vendor/age.js" defer></script>
+  <script src="vendor/pqlib.js" defer></script>
+  <script src="assets/plk.js" defer></script>
   <script src="assets/app.js" defer></script>
 </head>
 <body>
@@ -36,7 +37,7 @@
     <div class="app-intro">
       <div>
         <h1>Lock and unlock</h1>
-        <p>Post-quantum encryption for files and messages, done entirely in this tab. Close it and nothing is left behind.</p>
+        <p>Two layers of post-quantum encryption for files and messages, done entirely in this tab. Close it and nothing is left behind.</p>
       </div>
       <span class="local-badge">Nothing leaves your device</span>
     </div>
@@ -93,9 +94,9 @@
           </div>
           <div data-show="lock-method=key" hidden>
             <label class="field"><span>Public keys</span>
-              <textarea id="lock-keys" class="mono" rows="4" spellcheck="false" autocomplete="off" placeholder="age1pq1…" aria-describedby="lock-keys-hint"></textarea>
+              <textarea id="lock-keys" class="mono" rows="4" spellcheck="false" autocomplete="off" placeholder="plk1…" aria-describedby="lock-keys-hint"></textarea>
             </label>
-            <p class="hint" id="lock-keys-hint">Paste one or more post-quantum public keys, one per line. Only their owners will be able to unlock.</p>
+            <p class="hint" id="lock-keys-hint">Paste one or more Postlock public keys (they start with plk1), one per line. Only their owners will be able to unlock.</p>
             <div class="row">
               <label class="btn btn-quiet btn-small">Load a public-key.txt file<input type="file" id="lock-keys-file" class="visually-hidden" accept=".txt,text/plain"></label>
             </div>
@@ -104,7 +105,7 @@
 
         <div class="actions">
           <button type="submit" class="btn btn-primary" id="lock-go">Lock</button>
-          <span class="hint">Passwords take a few seconds per item. That slowness is what makes guessing expensive.</span>
+          <span class="hint">Passwords take a few seconds per item: two memory-hard steps, one per layer. That slowness is what makes guessing expensive.</span>
         </div>
         <p class="status" id="lock-status" role="status" aria-live="polite"></p>
         <div class="output" id="lock-output"></div>
@@ -124,13 +125,13 @@
             <label class="dropzone" id="unlock-drop">
               <input type="file" id="unlock-files" multiple>
               <strong>Drop locked files here, or click to choose</strong>
-              <span>Usually ending in .age</span>
+              <span>Files ending in .plk</span>
             </label>
             <ul class="file-list" id="unlock-file-list" aria-live="polite"></ul>
           </div>
           <div data-show="unlock-input=text" hidden>
             <label class="field"><span>Locked message</span>
-              <textarea id="unlock-text" class="mono" rows="7" spellcheck="false" autocomplete="off" placeholder="-----BEGIN AGE ENCRYPTED FILE-----"></textarea>
+              <textarea id="unlock-text" class="mono" rows="7" spellcheck="false" autocomplete="off" placeholder="-----BEGIN POSTLOCK MESSAGE-----"></textarea>
             </label>
           </div>
         </fieldset>
@@ -145,7 +146,7 @@
           </div>
           <div id="unlock-key-wrap" hidden>
             <label class="field"><span>Your private key</span>
-              <textarea id="unlock-key" class="mono" rows="3" spellcheck="false" autocomplete="off" placeholder="AGE-SECRET-KEY-PQ-1…  or load your key file below"></textarea>
+              <textarea id="unlock-key" class="mono" rows="3" spellcheck="false" autocomplete="off" placeholder="Load your key file below, or paste its two secret key lines"></textarea>
             </label>
             <div class="row">
               <label class="btn btn-quiet btn-small">Load key file<input type="file" id="unlock-key-file" class="visually-hidden"></label>
@@ -170,7 +171,7 @@
       <div class="keys-grid">
         <section aria-labelledby="newkey-title">
           <h2 id="newkey-title">Create a post-quantum key pair</h2>
-          <p>Your public key lets people lock files that only you can open. Your private key file, protected by a passphrase, opens them. It works in the desktop app and with the age tool too.</p>
+          <p>Your public key lets people lock files that only you can open. Your private key file, protected by a passphrase, opens them. It holds two independent post-quantum key pairs (ML-KEM-1024, and ML-KEM-768 + X25519), one per layer, and works in the desktop app too.</p>
           <form id="newkey-form" novalidate>
             <label class="field"><span>Passphrase for the key file</span>
               <input type="password" id="newkey-pw" autocomplete="new-password" spellcheck="false">
@@ -222,7 +223,7 @@
     <div class="wrap">
       <div>
         <p><strong>Postlock</strong> is free software under the MIT license.</p>
-        <p>Encryption by <a href="https://age-encryption.org">age</a> (typage) and the noble cryptography libraries.</p>
+        <p>Outer layer: ML-KEM-1024 and Argon2id with AES-256-GCM. Inner layer: <a href="https://age-encryption.org">age</a> with ML-KEM-768 + X25519. Built on the noble cryptography libraries.</p>
       </div>
       <nav aria-label="Footer">
         <a href="./">Home</a>
