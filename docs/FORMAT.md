@@ -123,8 +123,14 @@ public key:   "plk1" || b64u(payload || sum("plk1", payload)),  payload = ek || 
 ```
 
 A key file contains one `AGE-SECRET-KEY-PQ-1…` line and one `POSTLOCK-SECRET-KEY-1…` line
-(lines starting with `#` are comments). Postlock stores it locked with the user's passphrase:
-the key file text is itself a Postlock password file, armored.
+(lines starting with `#` are comments). The ML-KEM value is the 64-byte FIPS 203 seed
+`d || z`, not the expanded decapsulation-key encoding; Go's `crypto/mlkem` regenerates
+the expanded key when the identity is loaded.
+
+The 4-byte checksum detects accidental damage and copy/paste mistakes only. It is not a
+cryptographic authenticator and does not make an unsealed key file safe to share or store.
+Postlock stores the key-file text locked with the user's passphrase: the key file itself is a
+Postlock password file, armored.
 
 ## Armor
 
