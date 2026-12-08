@@ -1,6 +1,6 @@
 use std::{env, error::Error, fs, io, path::PathBuf};
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ml_kem::{DecapsulationKey1024, KeyExport, Seed};
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     if vectors.len() != 16 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("expected 16 deterministic seed vectors, got {}", vectors.len()),
+            format!(
+                "expected 16 deterministic seed vectors, got {}",
+                vectors.len()
+            ),
         )
         .into());
     }
@@ -36,15 +39,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut verified = Vec::with_capacity(vectors.len());
     for (index, vector) in vectors.iter().enumerate() {
         let seed_bytes = URL_SAFE_NO_PAD.decode(&vector.seed)?;
-        let seed_array: [u8; 64] = seed_bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("vector {index}: ML-KEM seed must be exactly 64 bytes"),
-                )
-            })?;
+        let seed_array: [u8; 64] = seed_bytes.as_slice().try_into().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("vector {index}: ML-KEM seed must be exactly 64 bytes"),
+            )
+        })?;
         let seed: Seed = seed_array.into();
 
         // RustCrypto's seed-based key generation is a separate FIPS 203
@@ -72,7 +72,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         if encoded_public_key != vector.encapsulation_key {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("vector {index}: RustCrypto public key differs from the Go ML-KEM-1024 output"),
+                format!(
+                    "vector {index}: RustCrypto public key differs from the Go ML-KEM-1024 output"
+                ),
             )
             .into());
         }
@@ -85,7 +87,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let output = serde_json::to_vec_pretty(&verified)?;
     let mut output = output;
-    output.push(b'\n');
+    output.push(b'\\n');
     fs::write(&args[2], output)?;
     println!(
         "RustCrypto ml-kem 0.3.4: verified {} ML-KEM-1024 seed/public-key vectors against Go",
