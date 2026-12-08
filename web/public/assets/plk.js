@@ -17,7 +17,7 @@
   const subtle = globalThis.crypto.subtle;
 
   const MAGIC = te.encode("POSTLOCK");
-  const VERSION = 1, KIND_PASSWORD = 1, KIND_KEYS = 2;
+  const VERSION = 1, KIND_PASSWORD = 1, KIND_KEYS = 2, KIND_DUAL = 3;
   const FILE_KEY = 32, SALT = 32, WRAPPED = 48, MAC = 32;
   const EK = 1568, CT = 1568, SEED = 64;
   const CHUNK = 64 * 1024, TAG = 16, ENC_CHUNK = CHUNK + TAG;
@@ -199,18 +199,11 @@
   async function buildHeader(secret) {
     const fileKey = random(FILE_KEY);
     let raw;
-    if (secret.password != null) {
-      const salt = random(SALT);
-      const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
-      const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
-      raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
-      kek.fill(0);
-    } else {
-      const keys = secret.keys;
-      if (!keys.length || keys.length > MAX_RECIPIENTS) throw new PostlockError("bad-key", `Use 1 to ${MAX_RECIPIENTS} public keys.`);
-      const p = prefix(KIND_KEYS, new Uint8Array([keys.length]));
+    if (secret.keys && secret.keys.length) {
+      const kind = secret.password != null ? KIND_DUAL : KIND_KEYS;
+      const p = prefix(kind, new Uint8Array([secret.keys.length]));
       const parts = [p];
-      for (const k of keys) {
+      for (const k of secret.keys) {
         const { cipherText, sharedSecret } = L.ml_kem1024.encapsulate(k.ek);
         const kek = hkdf(sharedSecret, undefined, "postlock/v1 mlkem1024");
         sharedSecret.fill(0);
@@ -218,6 +211,12 @@
         kek.fill(0);
       }
       raw = concat(...parts);
+    } else {
+      const salt = random(SALT);
+      const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
+      const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
+      raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
+      kek.fill(0);
     }
     const salt = random(SALT);
     const header = concat(raw, await headerMac(fileKey, raw), salt);
@@ -232,7 +231,7 @@
     if (start.length < 11 || !equal(start.subarray(0, 8), MAGIC)) return null;
     if (start[8] !== VERSION) throw new PostlockError("version", "This file needs a newer version of Postlock.");
     if (start[9] === KIND_PASSWORD) return 10 + 6 + SALT + WRAPPED + MAC + SALT;
-    if (start[9] === KIND_KEYS) {
+    if (start[9] === KIND_KEYS || start[9] === KIND_DUAL) {
       const n = start[10];
       if (n < 1 || n > MAX_RECIPIENTS) throw damaged("This file’s header is damaged.");
       return 11 + n * (CT + WRAPPED) + MAC + SALT;
@@ -242,7 +241,9 @@
 
   function kindOf(start) {
     if (headerLength(start) == null) return null;
-    return start[9] === KIND_PASSWORD ? "password" : "key";
+    if (start[9] === KIND_PASSWORD) return "password";
+    if (start[9] === KIND_DUAL) return "dual";
+    return "key";
   }
 
   // Finds the file key with the opener; returns the payload key.
@@ -261,7 +262,7 @@
       const kek = await argon(opener.password, h.subarray(16, 48), m, t, p);
       try { fileKey = await open(kek, ZERO_NONCE, h.subarray(48, 48 + WRAPPED), h.subarray(0, 48)); } catch { fileKey = null; }
       kek.fill(0);
-    } else {
+    } else if (h[9] === KIND_KEYS || h[9] === KIND_DUAL) {
       const n = h[10];
       const p = h.subarray(0, 11);
       outer: for (const id of opener.identities || []) {
@@ -364,8 +365,11 @@
   }
 
   function checkSecret(secret) {
-    if (secret.password != null && secret.keys && secret.keys.length) throw new PostlockError("bad-secret", "A password can’t be combined with keys.");
-    if (secret.password == null && !(secret.keys && secret.keys.length)) throw new PostlockError("bad-secret", "Enter a password or a public key.");
+    const hasPassword = typeof secret.password === "string" && secret.password.length > 0;
+    const hasKeys = Array.isArray(secret.keys) && secret.keys.length > 0;
+    if (secret.password != null && !hasPassword) throw new PostlockError("bad-secret", "Enter a non-empty password.");
+    if (!hasPassword && !hasKeys) throw new PostlockError("bad-secret", "Enter a password or a public key.");
+    if (hasKeys && secret.keys.length > MAX_RECIPIENTS) throw new PostlockError("bad-key", `Use 1 to ${MAX_RECIPIENTS} public keys.`);
   }
 
   // Locks a Blob/File. Returns a Blob holding the complete .plk file.
