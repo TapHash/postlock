@@ -33,7 +33,7 @@ Reference implementations: `desktop/internal/plk` (Go) and `web/public/assets/pl
 ```
 magic      8 bytes   "POSTLOCK"
 version    1 byte    0x01
-kind       1 byte    0x01 = password, 0x02 = keys
+kind       1 byte    0x01 = password, 0x02 = keys, 0x03 = dual-factor
 body       see below
 mac        32 bytes  HMAC-SHA-512(HKDF(file_key, -, "postlock/v1 header"), magic..body)[:32]
 salt       32 bytes  payload salt, random
@@ -73,6 +73,21 @@ rejection); a wrong key shows up as an AEAD failure. There are no key identifier
 doesn't reveal who it's for.
 
 After finding `file_key`, readers **must** verify `mac` (constant time) before using the payload.
+
+### kind 0x03: dual-factor
+
+The outer header has the same body as kind 0x02 and is wrapped to one or more ML-KEM-1024
+recipients. The inner age file must contain exactly one scrypt recipient (N = 2^18).
+
+- The matching Postlock private key opens the outer PLK1 layer.
+- A separate second-factor password opens the inner age layer.
+- Both are required. The password is not used to wrap the outer file key.
+- The X-Wing half of the Postlock public key is not used in this profile.
+
+The writer marks the outer header as `0x03`; readers reject a dual-factor file whose inner age
+header is not exactly one scrypt recipient. Older Postlock versions that do not recognize
+`0x03` cannot open these new files. Existing `0x01` and `0x02` files remain unchanged.
+
 
 ## Payload
 
@@ -125,9 +140,9 @@ Readers accept surrounding whitespace and CRLF line endings, but require canonic
 
 ## Why two layers
 
-- **No single point of failure in the algorithms.** Key mode needs ML-KEM-1024 *and*
-  ML-KEM-768 broken (plus X25519, which a quantum computer would break). Password mode needs
-  the password, and each layer's KDF must be run to test it.
+- **Independent access factors are available.** Key mode requires ML-KEM-1024 and
+  X-Wing. Password mode uses one password for both layers. Dual-Factor mode requires a
+  Postlock private key for the outer layer and a separate password for the inner layer.
 - **Cipher diversity.** AES-256-GCM outside, ChaCha20-Poly1305 inside.
 - **Defense against implementation bugs.** The outer layer is new code; the inner layer is
   age's mature implementations. A flaw in the outer layer still leaves the inner layer, with its
@@ -135,6 +150,7 @@ Readers accept surrounding whitespace and CRLF line endings, but require canonic
 - **Security margin.** 256-bit outer keys keep 128-bit security even against Grover's
   algorithm, and ML-KEM-1024 is NIST category 5 (the level of AES-256).
 
-The cost is speed and size: two passes of encryption, about 3.4 KB of headers for a single
-key recipient, and two memory-hard KDF runs for passwords (about 1–2 s natively, a few seconds
-in a browser).
+The cost is speed and size: two passes of encryption and about 3.4 KB of headers for
+a single key recipient. Password-only mode runs Argon2id and scrypt, but because the same
+password is used for both layers, a guess can be checked at the outer layer; the KDF costs do
+not add. Dual-Factor mode runs scrypt only after the outer key has been opened.
