@@ -167,6 +167,26 @@ func TestSeedImportIsByteForByteDeterministic(t *testing.T) {
 		!bytes.Equal(third.Recipient().Bytes(), wantEK) {
 		t.Fatal("identical seed imports produced different ML-KEM encapsulation keys")
 	}
+
+	// Matching public keys are not the only invariant: every imported private
+	// key must decapsulate the same ciphertext to the same shared secret.
+	shared, ciphertext := first.Recipient().ek.Encapsulate()
+	defer clear(shared)
+	for name, imported := range map[string]*KEMIdentity{
+		"original": first,
+		"second":   second,
+		"third":    third,
+	} {
+		recovered, err := imported.dk.Decapsulate(ciphertext)
+		if err != nil {
+			t.Fatalf("%s decapsulation failed: %v", name, err)
+		}
+		if !bytes.Equal(recovered, shared) {
+			clear(recovered)
+			t.Fatalf("%s import derived a different decapsulation secret", name)
+		}
+		clear(recovered)
+	}
 }
 
 // Seed returns caller-owned bytes: clearing or modifying the export must not
