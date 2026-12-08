@@ -129,21 +129,25 @@ await test("identity parser accepts CRLF and comments without changing key bytes
   assert.equal(reparsed.publicKey, id.publicKey);
 })
  
-const goSeedVectorsPath = join(vectors, "go", "mlkem-seeds.json");
-if (existsSync(goSeedVectorsPath)) {
-  await test("Go and JavaScript derive identical ML-KEM public keys from shared seed vectors", async () => {
-    const vectorsFromGo = JSON.parse(readFileSync(goSeedVectorsPath, "utf8"));
-    assert.equal(vectorsFromGo.length, 16);
-    for (const [index, vector] of vectorsFromGo.entries()) {
+const seedVectorSources = [
+  ["Go", join(vectors, "go", "mlkem-seeds.json")],
+  ["RustCrypto", join(vectors, "rust", "mlkem-seeds.json")],
+];
+for (const [source, path] of seedVectorSources) {
+  if (!existsSync(path)) continue;
+  await test(`${source} and JavaScript derive identical ML-KEM public keys from shared seed vectors`, async () => {
+    const sourceVectors = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(sourceVectors.length, 16);
+    for (const [index, vector] of sourceVectors.entries()) {
       const seed = globalThis.pqlib.base64urlnopad.decode(vector.seed);
       const expectedPublicKey = globalThis.pqlib.base64urlnopad.decode(vector.encapsulation_key);
-      assert.equal(seed.length, 64, `Go vector ${index} seed length`);
+      assert.equal(seed.length, 64, `${source} vector ${index} seed length`);
       const prefix = "POSTLOCK-SECRET-KEY-1";
       const sum = globalThis.pqlib.sha256(joinBytes(new TextEncoder().encode(prefix), seed)).slice(0, 4);
       const seedLine = prefix + globalThis.pqlib.base64urlnopad.encode(joinBytes(seed, sum));
       const parsed = await P.parseIdentityText(id.inner + "\n" + seedLine + "\n");
-      assert.deepEqual(parsed.seed, seed, `Go vector ${index} seed round trip`);
-      assert.deepEqual(parsed.outerPublic, expectedPublicKey, `Go vector ${index} encapsulation key mismatch`);
+      assert.deepEqual(parsed.seed, seed, `${source} vector ${index} seed round trip`);
+      assert.deepEqual(parsed.outerPublic, expectedPublicKey, `${source} vector ${index} encapsulation key mismatch`);
     }
   });
 }
