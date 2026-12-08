@@ -132,6 +132,9 @@ func Unlock(src string, opener Opener, o UnlockOptions) (Result, error) {
 		}
 		return res, fmt.Errorf("%s: %w", filepath.Base(src), err)
 	}
+	if closer, ok := r.(io.Closer); ok {
+		defer closer.Close()
+	}
 
 	dir := filepath.Dir(src)
 	if o.Extract && IsArchive(src) {
