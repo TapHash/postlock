@@ -203,6 +203,7 @@ func TestInteropVectors(t *testing.T) {
 
 	verifyMLKEMSeedVectors(t, filepath.Join(vectorDir, "go", "mlkem-seeds.json"))
 	verifyMLKEMSeedVectors(t, filepath.Join(vectorDir, "js", "mlkem-seeds.json"))
+	verifyMLKEMSeedVectors(t, filepath.Join(vectorDir, "rust", "mlkem-seeds.json"))
 
 	// Open everything the JavaScript implementation wrote.
 	jsDir := filepath.Join(vectorDir, "js")
