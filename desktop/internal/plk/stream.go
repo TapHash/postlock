@@ -62,8 +62,10 @@ func (w *writer) Write(p []byte) (int, error) {
 		// (which carries the "last" flag) is never written early.
 		if len(w.buf) == ChunkSize {
 			if err := w.flush(false); err != nil {
+				consumed := total - len(p)
 				w.err = err
-				return 0, err
+				w.clearBuffers()
+				return consumed, err
 			}
 		}
 		n := copy(w.buf[len(w.buf):ChunkSize], p)
@@ -73,15 +75,46 @@ func (w *writer) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+// clearBuffers removes buffered plaintext and releases references to the
+// chunk buffers. It is called on successful close and every write failure.
+func (w *writer) clearBuffers() {
+	clear(w.buf[:cap(w.buf)])
+	clear(w.out[:cap(w.out)])
+	w.buf = nil
+	w.out = nil
+}
+
+// writeFull handles legal short writes and rejects a writer that makes no
+// progress, so a partially written encrypted chunk is never treated as done.
+func writeFull(dst io.Writer, p []byte) error {
+	for len(p) > 0 {
+		n, err := dst.Write(p)
+		if n < 0 || n > len(p) {
+			return errors.New("plk: destination returned an invalid write count")
+		}
+		p = p[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
 func (w *writer) flush(last bool) error {
 	n := w.n
 	if last {
 		n.setLast()
 	}
 	w.out = w.aead.Seal(w.out[:0], n[:], w.buf, nil)
-	if _, err := w.dst.Write(w.out); err != nil {
+	if err := writeFull(w.dst, w.out); err != nil {
+		clear(w.buf)
+		w.buf = w.buf[:0]
 		return err
 	}
+	clear(w.buf)
 	w.buf = w.buf[:0]
 	return w.n.increment()
 }
@@ -89,6 +122,7 @@ func (w *writer) flush(last bool) error {
 // Close writes the final chunk. It doesn't close the underlying writer.
 func (w *writer) Close() error {
 	if w.err != nil {
+		w.clearBuffers()
 		return w.err
 	}
 	if w.close {
@@ -96,7 +130,10 @@ func (w *writer) Close() error {
 	}
 	w.close = true
 	err := w.flush(true)
-	clear(w.buf[:cap(w.buf)])
+	w.clearBuffers()
+	if err != nil {
+		w.err = err
+	}
 	return err
 }
 
