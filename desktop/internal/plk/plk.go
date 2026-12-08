@@ -45,6 +45,7 @@ const (
 
 	kindPassword = 1
 	kindKeys     = 2
+	kindDual     = 3
 
 	fileKeySize   = 32
 	saltSize      = 32
@@ -80,6 +81,7 @@ type Kind int
 const (
 	KindPassword Kind = kindPassword
 	KindKeys     Kind = kindKeys
+	KindDual     Kind = kindDual
 )
 
 // ---- recipients and identities ----------------------------------------------
@@ -242,7 +244,7 @@ func (h *header) marshalRaw() []byte {
 		b.WriteByte(h.time)
 		b.WriteByte(h.threads)
 		b.Write(h.salt)
-	case kindKeys:
+	case kindKeys, kindDual:
 		b.WriteByte(byte(len(h.stanzas)))
 	}
 	return b.Bytes()
@@ -289,7 +291,7 @@ func readHeader(r io.Reader) (*header, error) {
 		if _, err := io.ReadFull(r, h.wrapped); err != nil {
 			return nil, errors.New("plk: truncated header")
 		}
-	case kindKeys:
+	case kindKeys, kindDual:
 		var n [1]byte
 		if _, err := io.ReadFull(r, n[:]); err != nil {
 			return nil, errors.New("plk: truncated header")
@@ -339,7 +341,7 @@ func (i *PasswordIdentity) unwrap(h *header) ([]byte, error) {
 }
 
 func (i *KEMIdentity) unwrap(h *header) ([]byte, error) {
-	if h.kind != kindKeys {
+	if h.kind != kindKeys && h.kind != kindDual {
 		return nil, ErrWrongSecret
 	}
 	aadPrefix := h.marshalRaw()
@@ -371,7 +373,15 @@ func (k FileKeyIdentity) unwrap(*header) ([]byte, error) {
 // Encrypt writes a header to dst and returns a writer for the payload. The
 // caller must Close it. fileKey is returned only so the caller can verify
 // the output (see FileKeyIdentity); clear it when done.
-func Encrypt(dst io.Writer, recipients ...Recipient) (w io.WriteCloser, fileKey []byte, err error) {
+func Encrypt(dst io.Writer, recipients ...Recipient) (io.WriteCloser, []byte, error) {
+	return encrypt(dst, false, recipients...)
+}
+
+func EncryptDual(dst io.Writer, recipients ...Recipient) (io.WriteCloser, []byte, error) {
+	return encrypt(dst, true, recipients...)
+}
+
+func encrypt(dst io.Writer, dual bool, recipients ...Recipient) (w io.WriteCloser, fileKey []byte, err error) {
 	if len(recipients) == 0 {
 		return nil, nil, errors.New("plk: no recipients")
 	}
@@ -381,6 +391,9 @@ func Encrypt(dst io.Writer, recipients ...Recipient) (w io.WriteCloser, fileKey 
 	h := &header{}
 	switch r := recipients[0].(type) {
 	case *PasswordRecipient:
+		if dual {
+			return nil, nil, errors.New("plk: dual-factor encryption requires key recipients")
+		}
 		if len(recipients) != 1 {
 			return nil, nil, errors.New("plk: a password can't be combined with other recipients")
 		}
@@ -400,6 +413,9 @@ func Encrypt(dst io.Writer, recipients ...Recipient) (w io.WriteCloser, fileKey 
 			return nil, nil, fmt.Errorf("plk: at most %d recipients", MaxRecipients)
 		}
 		h.kind = kindKeys
+		if dual {
+			h.kind = kindDual
+		}
 		h.stanzas = make([]stanza, len(recipients))
 		prefix := h.marshalRaw() // includes the recipient count
 		for i, rr := range recipients {
