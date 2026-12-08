@@ -129,6 +129,30 @@ func TestSeedRestoresKey(t *testing.T) {
 	}
 }
 
+// Seed returns caller-owned bytes: clearing or modifying the export must not
+// mutate the live decapsulation key.
+func TestSeedReturnsIndependentCopy(t *testing.T) {
+	id, err := GenerateKEMIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := id.Seed()
+	modified := id.Seed()
+	modified[0] ^= 0xff
+	clear(modified)
+
+	got := id.Seed()
+	defer clear(got)
+	if !bytes.Equal(got, original) {
+		t.Fatal("modifying an exported seed changed the live key")
+	}
+	restored, err := NewKEMIdentity(original)
+	if err != nil || !bytes.Equal(id.Recipient().Bytes(), restored.Recipient().Bytes()) {
+		t.Fatalf("original seed no longer restores the key: %v", err)
+	}
+	clear(original)
+}
+
 func TestEveryByteIsAuthenticated(t *testing.T) {
 	id, _ := GenerateKEMIdentity()
 	data := rnd(2*ChunkSize + 100)
