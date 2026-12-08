@@ -306,7 +306,7 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 			"• Someone else: only the owner of that public key can unlock.\n\n"+
 			"Every file gets two independent post-quantum layers.",
 		[]string{optPassword, myKey, optTheirKey}, dialogOptions(
-		zenity.OKLabel("Continue"), zenity.Height(380), zenity.Width(600), zenity.DisallowEmpty())...)
+			zenity.OKLabel("Continue"), zenity.Height(380), zenity.Width(600), zenity.DisallowEmpty())...)
 	if err != nil {
 		return core.Secret{}, "", false
 	}
