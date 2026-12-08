@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,29 @@ import (
 
 	"postlock/internal/plk"
 )
+
+const (
+	maxIdentityFileBytes = 1 << 20
+	maxPublicKeyFileBytes = 16 << 10
+)
+
+func readFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		clear(data)
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		clear(data)
+		return nil, fmt.Errorf("%s exceeds the %d-byte limit", filepath.Base(path), maxBytes)
+	}
+	return data, nil
+}
 
 // KeyStore holds the user's Postlock key:
 //
@@ -112,7 +136,7 @@ func SealIdentity(id *Identity, passphrase string) ([]byte, error) {
 
 // PublicKey returns the stored public key.
 func (k KeyStore) PublicKey() (*PublicKey, error) {
-	data, err := os.ReadFile(k.PublicKeyPath())
+	data, err := readFileLimited(k.PublicKeyPath(), maxPublicKeyFileBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, errors.New("you don't have a Postlock key yet")
 	} else if err != nil {
@@ -129,7 +153,7 @@ func (k KeyStore) PublicKey() (*PublicKey, error) {
 
 // Unlock decrypts the stored key with its passphrase.
 func (k KeyStore) Unlock(passphrase string) (*Identity, error) {
-	data, err := os.ReadFile(k.IdentityPath())
+	data, err := readFileLimited(k.IdentityPath(), maxIdentityFileBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, errors.New("you don't have a Postlock key yet")
 	} else if err != nil {
