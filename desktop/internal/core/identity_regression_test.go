@@ -78,26 +78,33 @@ func FuzzParsePublicKey(f *testing.F) {
 	})
 }
 
-func TestDualFactorBindsBothKeyComponents(t *testing.T) {
+func TestDualFactorUsesMLKEMAndSeparatePasswordNotXWing(t *testing.T) {
 	first := newID(t)
 	second := newID(t)
-	plain := []byte("both components must belong to the same recipient")
+	stranger := newID(t)
+	plain := []byte("the outer ML-KEM key and separate inner password are required")
 
 	sealed, err := LockBytes(plain, Secret{Password: testPass, Keys: []*PublicKey{first.PublicKey()}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// The correct outer key with the wrong X-Wing inner key must not unlock.
-	mixed := &Identity{Outer: first.Outer, Inner: second.Inner}
-	if _, err := UnlockBytes(sealed, Opener{Password: testPass, Identities: []*Identity{mixed}}); !errors.Is(err, ErrWrongSecret) {
-		t.Fatalf("mixed outer/inner identity was not rejected as a wrong secret: %v", err)
+	// Dual-Factor deliberately does not use the identity's X-Wing component.
+	// Replacing only that unused component must not affect the result.
+	outerWithOtherInner := &Identity{Outer: first.Outer, Inner: second.Inner}
+	got, err := UnlockBytes(sealed, Opener{Password: testPass, Identities: []*Identity{outerWithOtherInner}})
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("correct outer key and second factor failed when X-Wing component differed: %v", err)
 	}
 
-	// Conversely, a correct inner key cannot compensate for a wrong ML-KEM key.
-	mixed = &Identity{Outer: second.Outer, Inner: first.Inner}
-	if _, err := UnlockBytes(sealed, Opener{Password: testPass, Identities: []*Identity{mixed}}); !errors.Is(err, ErrWrongSecret) {
-		t.Fatalf("wrong outer key with correct inner key was not rejected: %v", err)
+	// The correct second factor cannot compensate for a wrong outer ML-KEM key.
+	wrongOuter := &Identity{Outer: stranger.Outer, Inner: first.Inner}
+	if _, err := UnlockBytes(sealed, Opener{Password: testPass, Identities: []*Identity{wrongOuter}}); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("wrong outer key with correct second factor was not rejected: %v", err)
+	}
+
+	if _, err := UnlockBytes(sealed, Opener{Identities: []*Identity{first}}); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("correct outer key without second factor was not rejected: %v", err)
 	}
 }
 
