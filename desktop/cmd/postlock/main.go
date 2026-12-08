@@ -27,6 +27,7 @@ Usage:
       -m, --me                      lock to your own post-quantum key
       -r, --to KEY                  lock to someone's public key (plk1…), repeatable
       -R, --to-file FILE            lock to every public key listed in FILE
+          --dual-factor             require a recipient key and a separate password
           --rm                      remove originals after the locked copy is verified
   postlock unlock [options] FILE...
       -i, --key FILE                use this key file instead of your Postlock key
@@ -148,7 +149,7 @@ func cmdLock(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkKnown(flags, "p", "password", "m", "me", "r", "to", "R", "to-file", "rm"); err != nil {
+	if err := checkKnown(flags, "p", "password", "m", "me", "r", "to", "R", "to-file", "dual-factor", "rm"); err != nil {
 		return err
 	}
 	if len(paths) == 0 {
@@ -196,9 +197,19 @@ func cmdLock(args []string) error {
 		}
 		secret.Keys = append(secret.Keys, pub)
 	}
-	if has(flags, "p", "password") || len(secret.Keys) == 0 {
+	if has(flags, "dual-factor") {
+		if len(secret.Keys) == 0 {
+			return errors.New("--dual-factor requires at least one recipient key (-m, --to or --to-file)")
+		}
+		if has(flags, "p", "password") {
+			return errors.New("--dual-factor already asks for a separate password; don't combine it with -p")
+		}
+		if secret.Password, err = askNewSecret("Separate second-factor password (not the key-file passphrase)"); err != nil {
+			return err
+		}
+	} else if has(flags, "p", "password") || len(secret.Keys) == 0 {
 		if len(secret.Keys) > 0 {
-			return errors.New("a password can't be combined with keys")
+			return errors.New("a password can't be combined with keys; use --dual-factor to require both")
 		}
 		if secret.Password, err = askNewSecret("Password"); err != nil {
 			return err
@@ -261,12 +272,16 @@ func cmdUnlock(args []string) error {
 	}
 
 	var opener core.Opener
-	if len(plan.Password) > 0 {
-		if opener.Password, err = askSecret("Password: "); err != nil {
+	if len(plan.Password)+len(plan.Dual) > 0 {
+		prompt := "Password: "
+		if len(plan.Dual) > 0 {
+			prompt = "Separate second-factor password: "
+		}
+		if opener.Password, err = askSecret(prompt); err != nil {
 			return err
 		}
 	}
-	if len(plan.Key) > 0 {
+	if len(plan.Key)+len(plan.Dual) > 0 {
 		if keyFiles := append(flags["i"], flags["key"]...); len(keyFiles) > 0 {
 			for _, kf := range keyFiles {
 				id, err := loadKeyFile(kf)
@@ -294,7 +309,7 @@ func cmdUnlock(args []string) error {
 
 	opts := core.UnlockOptions{Extract: !has(flags, "no-extract"), RemoveEncrypted: has(flags, "rm")}
 	failed := len(plan.Bad)
-	for _, p := range append(plan.Password, plan.Key...) {
+	for _, p := range append(append(plan.Password, plan.Key...), plan.Dual...) {
 		res, err := core.Unlock(p, opener, opts)
 		if err != nil {
 			failed++
