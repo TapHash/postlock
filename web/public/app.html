@@ -78,8 +78,9 @@
           <div class="segmented">
             <label><input type="radio" name="lock-method" value="password" checked><span>With a password</span></label>
             <label><input type="radio" name="lock-method" value="key"><span>For a public key</span></label>
+            <label><input type="radio" name="lock-method" value="dual"><span>Dual-Factor</span></label>
           </div>
-          <div data-show="lock-method=password">
+          <div data-show="lock-method=password,dual">
             <div class="pw-row">
               <label class="field"><span>Password</span>
                 <input type="password" id="lock-pw" autocomplete="new-password" spellcheck="false" aria-describedby="lock-pw-hint">
@@ -88,16 +89,16 @@
               <button type="button" class="btn btn-quiet" id="lock-pw-show" aria-pressed="false">Show</button>
             </div>
             <div class="strength" id="lock-pw-strength" data-level="0" aria-hidden="true"><i></i></div>
-            <p class="hint" id="lock-pw-hint">Use at least 12 characters. Anyone with the password can unlock, and nobody can recover it if it’s lost.</p>
+            <p class="hint" id="lock-pw-hint">Use at least 12 characters. In Dual-Factor mode, keep this separate from your key-file passphrase.</p>
             <label class="field" id="lock-pw2-field"><span>Type it again</span>
               <input type="password" id="lock-pw2" autocomplete="new-password" spellcheck="false">
             </label>
           </div>
-          <div data-show="lock-method=key" hidden>
+          <div data-show="lock-method=key,dual" hidden>
             <label class="field"><span>Public keys</span>
               <textarea id="lock-keys" class="mono" rows="4" spellcheck="false" autocomplete="off" placeholder="plk1…" aria-describedby="lock-keys-hint"></textarea>
             </label>
-            <p class="hint" id="lock-keys-hint">Paste one or more Postlock public keys (they start with plk1), one per line. Only their owners will be able to unlock.</p>
+            <p class="hint" id="lock-keys-hint">Paste one or more Postlock public keys (they start with plk1), one per line. In Dual-Factor mode, the key protects the outer layer and the separate password protects the inner layer. Share that password through a different channel.</p>
             <div class="row">
               <label class="btn btn-quiet btn-small">Load a public-key.txt file<input type="file" id="lock-keys-file" class="visually-hidden" accept=".txt,text/plain"></label>
             </div>
@@ -106,7 +107,7 @@
 
         <div class="actions">
           <button type="submit" class="btn btn-primary" id="lock-go">Lock</button>
-          <span class="hint">Passwords take a few seconds per item: two memory-hard steps, one per layer. That slowness is what makes guessing expensive.</span>
+          <span class="hint">Password-based protection uses memory-hard key derivation. Dual-Factor also requires the intended Postlock private key.</span>
         </div>
         <p class="status" id="lock-status" role="status" aria-live="polite"></p>
         <div class="output" id="lock-output"></div>
