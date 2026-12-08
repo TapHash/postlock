@@ -218,9 +218,11 @@ func about() {
 		"Free and open source: " + version.Repo)
 }
 
-func info(msg string)   { zenity.Info(msg, dialogOptions(zenity.InfoIcon, zenity.Width(620))...) }
-func warn(msg string)   { zenity.Warning(msg, dialogOptions(zenity.WarningIcon, zenity.Width(620))...) }
-func showErr(err error) { zenity.Error(err.Error(), dialogOptions(zenity.ErrorIcon, zenity.Width(620))...) }
+func info(msg string) { zenity.Info(msg, dialogOptions(zenity.InfoIcon, zenity.Width(620))...) }
+func warn(msg string) { zenity.Warning(msg, dialogOptions(zenity.WarningIcon, zenity.Width(620))...) }
+func showErr(err error) {
+	zenity.Error(err.Error(), dialogOptions(zenity.ErrorIcon, zenity.Width(620))...)
+}
 
 // ---- locking --------------------------------------------------------------
 
