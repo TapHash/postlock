@@ -41,6 +41,11 @@ const (
 
 var b64 = base64.RawURLEncoding
 
+const (
+	maxPublicKeyTextBytes = 4096
+	maxIdentityTextBytes  = 1 << 20
+)
+
 func checksum(prefix string, payload []byte) []byte {
 	h := sha256.New()
 	_, _ = h.Write([]byte(prefix))
@@ -94,6 +99,9 @@ func (p *PublicKey) String() string {
 // ParsePublicKey parses a plk1… public key.
 func ParsePublicKey(s string) (*PublicKey, error) {
 	s = strings.TrimSpace(s)
+	if len(s) > maxPublicKeyTextBytes {
+		return nil, errors.New("that public key is too large")
+	}
 	switch {
 	case strings.HasPrefix(s, publicPrefix):
 	case strings.HasPrefix(s, "age1"):
@@ -127,6 +135,9 @@ func ParsePublicKey(s string) (*PublicKey, error) {
 
 // ParseIdentityText reads the two secret key lines from a key file's text.
 func ParseIdentityText(text string) (*Identity, error) {
+	if len(text) > maxIdentityTextBytes {
+		return nil, errors.New("the key file is too large")
+	}
 	var outer *plk.KEMIdentity
 	var inner *age.HybridIdentity
 	for _, line := range strings.Split(text, "\n") {
