@@ -22,6 +22,8 @@
   const EK = 1568, CT = 1568, SEED = 64;
   const CHUNK = 64 * 1024, TAG = 16, ENC_CHUNK = CHUNK + TAG;
   const MAX_RECIPIENTS = 16;
+  const MAX_PUBLIC_KEY_TEXT_BYTES = 4096;
+  const MAX_IDENTITY_TEXT_BYTES = 1 << 20;
   const ARGON = { m: 256 * 1024, t: 3, p: 4 };
   const ARGON_LIMITS = { m: ARGON.m, t: ARGON.t, p: ARGON.p };
   const PUB_PREFIX = "plk1", SECRET_PREFIX = "POSTLOCK-SECRET-KEY-1";
@@ -145,6 +147,7 @@
 
   function parsePublicKey(s) {
     s = String(s).trim();
+    if (te.encode(s).length > MAX_PUBLIC_KEY_TEXT_BYTES) throw new PostlockError("bad-key", "That public key is too large.");
     if (s.startsWith("age1")) throw new PostlockError("bad-key", "That’s an age key, not a Postlock key. Ask for their plk1… public key.");
     if (s.startsWith("ssh-")) throw new PostlockError("bad-key", "SSH keys aren’t post-quantum. Ask for a plk1… public key.");
     if (s.startsWith(SECRET_PREFIX) || s.startsWith("AGE-SECRET-KEY")) throw new PostlockError("bad-key", "That’s a private key! Never share it. Use a public key (plk1…) instead.");
@@ -162,8 +165,12 @@
   }
 
   async function parseIdentityText(text) {
+    text = String(text);
+    if (text.length > MAX_IDENTITY_TEXT_BYTES || te.encode(text).length > MAX_IDENTITY_TEXT_BYTES) {
+      throw new PostlockError("bad-key", "The key file is too large.");
+    }
     let seed = null, inner = null;
-    for (let line of String(text).split(/\r?\n/)) {
+    for (let line of text.split(/\r?\n/)) {
       line = line.trim();
       if (line.startsWith(SECRET_PREFIX)) {
         if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
