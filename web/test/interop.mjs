@@ -58,7 +58,7 @@ await test("ML-KEM seed import is byte-for-byte deterministic in JavaScript", as
   assert.equal(again.text, id.text);
   assert.deepEqual(P.parsePublicKey(again.publicKey).ek, again.outerPublic);
 
-  const seedLine = id.text.split("\\n").find((line) => line.startsWith("POSTLOCK-SECRET-KEY-1"));
+  const seedLine = id.text.split("\n").find((line) => line.startsWith("POSTLOCK-SECRET-KEY-1"));
   assert.ok(seedLine, "serialized identity is missing its ML-KEM seed line");
   const encoded = globalThis.pqlib.base64urlnopad.decode(seedLine.slice("POSTLOCK-SECRET-KEY-1".length));
   assert.equal(encoded.length, 68);
@@ -66,7 +66,7 @@ await test("ML-KEM seed import is byte-for-byte deterministic in JavaScript", as
 });
 
 await test("identity parser rejects every single-bit seed/checksum mutation", async () => {
-  const lines = id.text.trim().split("\\n");
+  const lines = id.text.trim().split("\n");
   const prefix = "POSTLOCK-SECRET-KEY-1";
   const raw = globalThis.pqlib.base64urlnopad.decode(lines.find((line) => line.startsWith(prefix)).slice(prefix.length));
   assert.equal(raw.length, 68);
@@ -74,24 +74,24 @@ await test("identity parser rejects every single-bit seed/checksum mutation", as
     const changed = raw.slice();
     changed[i] ^= 1;
     const badLine = prefix + globalThis.pqlib.base64urlnopad.encode(changed);
-    const badText = lines.map((line) => line.startsWith(prefix) ? badLine : line).join("\\n");
+    const badText = lines.map((line) => line.startsWith(prefix) ? badLine : line).join("\n");
     await rejects(P.parseIdentityText(badText), "bad-key");
   }
 });
 
 await test("identity parser rejects duplicate and incomplete secret lines", async () => {
-  const lines = id.text.trim().split("\\n");
+  const lines = id.text.trim().split("\n");
   const seedLine = lines.find((line) => line.startsWith("POSTLOCK-SECRET-KEY-1"));
   const innerLine = lines.find((line) => line.startsWith("AGE-SECRET-KEY-PQ-1"));
   await rejects(P.parseIdentityText(seedLine), "bad-key");
   await rejects(P.parseIdentityText(innerLine), "bad-key");
-  await rejects(P.parseIdentityText(lines.join("\\n") + "\\n" + seedLine), "bad-key");
-  await rejects(P.parseIdentityText(lines.join("\\n") + "\\n" + innerLine), "bad-key");
-  await rejects(P.parseIdentityText("# test comment\\r\\n" + lines.join("\\r\\n")), "bad-key");
+  await rejects(P.parseIdentityText(lines.join("\n") + "\n" + seedLine), "bad-key");
+  await rejects(P.parseIdentityText(lines.join("\n") + "\n" + innerLine), "bad-key");
+  await rejects(P.parseIdentityText("# test comment\r\n" + lines.join("\r\n")), "bad-key");
 });
 
 await test("identity parser accepts CRLF and comments without changing key bytes", async () => {
-  const withComments = "# test identity\\r\\n" + id.text.replaceAll("\\n", "\\r\\n");
+  const withComments = "# test identity\r\n" + id.text.replaceAll("\n", "\r\n");
   const reparsed = await P.parseIdentityText(withComments);
   assert.deepEqual(reparsed.seed, id.seed);
   assert.deepEqual(reparsed.outerSecret, id.outerSecret);
