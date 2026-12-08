@@ -93,3 +93,49 @@ func TestWriterClearsBufferedPlaintextAfterDestinationFailure(t *testing.T) {
 		t.Fatalf("Close after failure = %v; want original error", err)
 	}
 }
+
+func TestReaderZeroLengthReadDoesNotConsumeAndClearsPlaintext(t *testing.T) {
+	plain := []byte("decrypted bytes must not stay buffered")
+	key := bytes.Repeat([]byte{0x3c}, 32)
+	readKey := bytes.Clone(key)
+	var ciphertext bytes.Buffer
+
+	w := newWriter(&ciphertext, key)
+	if _, err := w.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	src := bytes.NewReader(ciphertext.Bytes())
+	r := newReader(src, readKey)
+	if n, err := r.Read(nil); n != 0 || err != nil {
+		t.Fatalf("zero-length Read() = %d, %v; want 0, nil", n, err)
+	}
+	if src.Len() != ciphertext.Len() {
+		t.Fatal("zero-length Read consumed encrypted input")
+	}
+
+	out := make([]byte, len(plain))
+	if n, err := r.Read(out); err != nil || n != len(plain) {
+		t.Fatalf("Read() = %d, %v; want %d, nil", n, err, len(plain))
+	}
+	if !bytes.Equal(out, plain) {
+		t.Fatal("decrypted plaintext changed")
+	}
+	if cap(r.plain) == 0 {
+		t.Fatal("reader did not retain a reusable plaintext buffer")
+	}
+	for i, b := range r.plain[:cap(r.plain)] {
+		if b != 0 {
+			t.Fatalf("consumed plaintext remained buffered at offset %d", i)
+		}
+	}
+	if n, err := r.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("Read after final chunk = %d, %v; want 0, EOF", n, err)
+	}
+	if r.plain != nil || r.enc != nil || r.aead != nil || r.src != nil {
+		t.Fatal("reader retained sensitive state after EOF")
+	}
+}
