@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -63,10 +64,13 @@ func TestInteropVectors(t *testing.T) {
 		os.RemoveAll(dir)
 		os.MkdirAll(dir, 0o755)
 		for _, n := range vectorSizes {
-			for _, mode := range []string{"pw", "key"} {
+			for _, mode := range []string{"pw", "key", "dual"} {
 				s := Secret{Password: vectorPassword}
 				if mode == "key" {
 					s = Secret{Keys: []*PublicKey{id.PublicKey()}}
+				}
+				if mode == "dual" {
+					s = Secret{Password: vectorPassword, Keys: []*PublicKey{id.PublicKey()}}
 				}
 				data, err := LockBytes(vectorPlain(n), s)
 				if err != nil {
@@ -147,21 +151,35 @@ func TestInteropVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: unexpected vector name", name)
 			}
+			mode := strings.SplitN(name, "-", 2)[0]
 			o := Opener{Password: vectorPassword}
-			if strings.HasPrefix(name, "key-") {
+			switch mode {
+			case "key":
 				o = Opener{Identities: []*Identity{id}}
+			case "dual":
+				o = Opener{Password: vectorPassword, Identities: []*Identity{id}}
 			}
 			got, err := UnlockBytes(data, o)
 			if err != nil || !bytes.Equal(got, vectorPlain(n)) {
 				t.Fatalf("%s: %v (got %d bytes)", name, err, len(got))
 			}
-			// And the other secret must not open it.
-			other := Opener{Identities: []*Identity{id}}
-			if strings.HasPrefix(name, "key-") {
-				other = Opener{Password: vectorPassword}
-			}
-			if _, err := UnlockBytes(data, other); err == nil {
-				t.Fatalf("%s opened with the wrong kind of secret", name)
+			if mode == "dual" {
+				for name, partial := range map[string]Opener{
+					"password only": {Password: vectorPassword},
+					"key only":      {Identities: []*Identity{id}},
+				} {
+					if _, err := UnlockBytes(data, partial); !errors.Is(err, ErrWrongSecret) {
+						t.Fatalf("%s opened with %s: %v", name, name, err)
+					}
+				}
+			} else {
+				other := Opener{Identities: []*Identity{id}}
+				if mode == "key" {
+					other = Opener{Password: vectorPassword}
+				}
+				if _, err := UnlockBytes(data, other); err == nil {
+					t.Fatalf("%s opened with the wrong kind of secret", name)
+				}
 			}
 		default:
 			continue
