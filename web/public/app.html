@@ -14,7 +14,7 @@
   <script src="assets/plk.js" defer></script>
   <script src="assets/app.js" defer></script>
 </head>
-<body>
+<body class="app-page">
   <a class="skip" href="#main">Skip to the app</a>
 
   <header class="site-header app-header on-ultra">
@@ -43,9 +43,9 @@
     </div>
 
     <div class="tabs" role="tablist" aria-label="Postlock tools">
-      <button type="button" role="tab" id="tab-lock" aria-controls="panel-lock" aria-selected="true">Lock</button>
-      <button type="button" role="tab" id="tab-unlock" aria-controls="panel-unlock" aria-selected="false" tabindex="-1">Unlock</button>
-      <button type="button" role="tab" id="tab-keys" aria-controls="panel-keys" aria-selected="false" tabindex="-1">Keys</button>
+      <button type="button" role="tab" id="tab-lock" aria-controls="panel-lock" aria-selected="true"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span>Lock</span></button>
+      <button type="button" role="tab" id="tab-unlock" aria-controls="panel-unlock" aria-selected="false" tabindex="-1"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></svg><span>Unlock</span></button>
+      <button type="button" role="tab" id="tab-keys" aria-controls="panel-keys" aria-selected="false" tabindex="-1"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="8.5" cy="15.5" r="4.5"/><path d="m12 12 8-8m-3 3 2 2m-5 1 2 2"/></svg><span>Keys</span></button>
     </div>
 
     <!-- LOCK -->
@@ -60,8 +60,9 @@
           <div data-show="lock-input=files">
             <label class="dropzone" id="lock-drop">
               <input type="file" id="lock-files" multiple>
-              <strong>Drop files here, or click to choose</strong>
-              <span>They’re read by this page only, never uploaded.</span>
+              <span class="drop-icon" aria-hidden="true">↑</span>
+              <strong>Drop files here, or browse your device</strong>
+              <span>Choose multiple files. They stay on this device.</span>
             </label>
             <ul class="file-list" id="lock-file-list" aria-live="polite"></ul>
           </div>
@@ -124,8 +125,9 @@
           <div data-show="unlock-input=files">
             <label class="dropzone" id="unlock-drop">
               <input type="file" id="unlock-files" multiple>
-              <strong>Drop locked files here, or click to choose</strong>
-              <span>Files ending in .plk</span>
+              <span class="drop-icon" aria-hidden="true">↓</span>
+              <strong>Drop locked files here, or browse your device</strong>
+              <span>Choose one or more Postlock .plk files.</span>
             </label>
             <ul class="file-list" id="unlock-file-list" aria-live="polite"></ul>
           </div>
