@@ -595,7 +595,7 @@ func createKeyFlow(ks core.KeyStore) bool {
 }
 
 func importKeyFlow(ks core.KeyStore) {
-	path, err := zenity.SelectFile(title)
+	path, err := zenity.SelectFile(dialogOptions()...)
 	if err != nil {
 		return
 	}
@@ -606,7 +606,7 @@ func importKeyFlow(ks core.KeyStore) {
 	}
 	pass := ""
 	if core.IdentityFileIsSealed(data) {
-		if pass, err = zenity.Entry("Enter the passphrase for "+filepath.Base(path)+".", title, zenity.HideText()); err != nil {
+		if pass, err = zenity.Entry("Enter the passphrase for "+filepath.Base(path)+".", dialogOptions(zenity.HideText(), zenity.Width(560))...); err != nil {
 			return
 		}
 	}
