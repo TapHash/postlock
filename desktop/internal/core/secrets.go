@@ -167,28 +167,42 @@ var (
 // layers returns the recipients for the outer and inner layer. Each layer
 // gets its own independent key material.
 func (s Secret) layers() ([]plk.Recipient, []age.Recipient, error) {
-	switch {
-	case s.Password != "" && len(s.Keys) > 0:
-		return nil, nil, errors.New("a password can't be combined with keys")
-	case s.Password != "":
+	if s.Password != "" {
 		if err := CheckPassword(s.Password); err != nil {
 			return nil, nil, err
 		}
-		outer := plk.NewPasswordRecipient(s.Password)
-		outer.SetParams(argonMemKiB, argonTime, argonThreads)
 		inner, err := age.NewScryptRecipient(s.Password)
 		if err != nil {
 			return nil, nil, err
 		}
 		inner.SetWorkFactor(scryptLogN)
+		if len(s.Keys) > 0 {
+			if len(s.Keys) > plk.MaxRecipients {
+				return nil, nil, fmt.Errorf("at most %d public keys per file", plk.MaxRecipients)
+			}
+			outer := make([]plk.Recipient, 0, len(s.Keys))
+			for _, k := range s.Keys {
+				if k == nil || k.Outer == nil {
+					return nil, nil, errors.New("invalid Postlock public key")
+				}
+				outer = append(outer, k.Outer)
+			}
+			return outer, []age.Recipient{inner}, nil
+		}
+		outer := plk.NewPasswordRecipient(s.Password)
+		outer.SetParams(argonMemKiB, argonTime, argonThreads)
 		return []plk.Recipient{outer}, []age.Recipient{inner}, nil
-	case len(s.Keys) > 0:
+	}
+	if len(s.Keys) > 0 {
 		if len(s.Keys) > plk.MaxRecipients {
 			return nil, nil, fmt.Errorf("at most %d public keys per file", plk.MaxRecipients)
 		}
-		var outer []plk.Recipient
-		var inner []age.Recipient
+		outer := make([]plk.Recipient, 0, len(s.Keys))
+		inner := make([]age.Recipient, 0, len(s.Keys))
 		for _, k := range s.Keys {
+			if k == nil || k.Outer == nil || k.Inner == nil {
+				return nil, nil, errors.New("invalid Postlock public key")
+			}
 			outer = append(outer, k.Outer)
 			inner = append(inner, k.Inner)
 		}
@@ -280,7 +294,13 @@ func LockBytes(data []byte, s Secret) ([]byte, error) {
 		return nil, err
 	}
 	var buf bytes.Buffer
-	ow, fk, err := plk.Encrypt(&buf, outerRs...)
+	var ow io.WriteCloser
+	var fk []byte
+	if s.Password != "" && len(s.Keys) > 0 {
+		ow, fk, err = plk.EncryptDual(&buf, outerRs...)
+	} else {
+		ow, fk, err = plk.Encrypt(&buf, outerRs...)
+	}
 	if err != nil {
 		return nil, err
 	}
