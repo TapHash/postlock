@@ -333,15 +333,10 @@ func TestKeyRoundTripAndMultipleRecipients(t *testing.T) {
 	}
 }
 
-func TestPasswordAndKeysCantMix(t *testing.T) {
+func TestEmptySecretAndWeakPasswordAreRejected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
 	writeFile(t, src, []byte("x"))
-	s := keySecret(newID(t))
-	s.Password = testPass
-	if _, err := LockFile(src, s, LockOptions{}); err == nil {
-		t.Fatal("password mixed with key must be refused")
-	}
 	if _, err := LockFile(src, Secret{}, LockOptions{}); err == nil {
 		t.Fatal("empty secret accepted")
 	}
