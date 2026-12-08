@@ -194,7 +194,7 @@ func LoadIdentity(data []byte, passphrase string) (*Identity, error) {
 
 // Backup copies the passphrase-protected key file to dst (never overwriting).
 func (k KeyStore) Backup(dst string) error {
-	data, err := os.ReadFile(k.IdentityPath())
+	data, err := readFileLimited(k.IdentityPath(), maxIdentityFileBytes)
 	if err != nil {
 		return err
 	}
