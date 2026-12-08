@@ -164,12 +164,12 @@ func TestInteropVectors(t *testing.T) {
 				t.Fatalf("%s: %v (got %d bytes)", name, err, len(got))
 			}
 			if mode == "dual" {
-				for name, partial := range map[string]Opener{
+				for partialName, partial := range map[string]Opener{
 					"password only": {Password: vectorPassword},
 					"key only":      {Identities: []*Identity{id}},
 				} {
 					if _, err := UnlockBytes(data, partial); !errors.Is(err, ErrWrongSecret) {
-						t.Fatalf("%s opened with %s: %v", name, name, err)
+						t.Fatalf("%s opened with %s: %v", name, partialName, err)
 					}
 				}
 			} else {
