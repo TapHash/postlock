@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 )
@@ -190,6 +191,22 @@ func TestSeedReturnsIndependentCopy(t *testing.T) {
 		t.Fatalf("original seed no longer restores the key: %v", err)
 	}
 	clear(original)
+}
+
+// NewKEMIdentity must reject malformed seeds without panicking or accepting
+// a truncated/extended value.
+func TestNewKEMIdentityRejectsInvalidSeedLengths(t *testing.T) {
+	for _, n := range []int{0, 1, 31, 32, 63, 65, 96, 128} {
+		t.Run(fmt.Sprintf("length_%d", n), func(t *testing.T) {
+			seed := make([]byte, n)
+			if id, err := NewKEMIdentity(seed); err == nil {
+				if id != nil {
+					t.Fatal("invalid seed unexpectedly returned an identity")
+				}
+				t.Fatal("invalid seed length was accepted")
+			}
+		})
+	}
 }
 
 func TestEveryByteIsAuthenticated(t *testing.T) {
