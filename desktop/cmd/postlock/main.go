@@ -271,16 +271,7 @@ func cmdUnlock(args []string) error {
 		fmt.Fprintf(os.Stderr, "skipped  %s: %v\n", p, e)
 	}
 
-	var opener core.Opener
-	if len(plan.Password)+len(plan.Dual) > 0 {
-		prompt := "Password: "
-		if len(plan.Dual) > 0 {
-			prompt = "Separate second-factor password: "
-		}
-		if opener.Password, err = askSecret(prompt); err != nil {
-			return err
-		}
-	}
+	var keyOpener core.Opener
 	if len(plan.Key)+len(plan.Dual) > 0 {
 		if keyFiles := append(flags["i"], flags["key"]...); len(keyFiles) > 0 {
 			for _, kf := range keyFiles {
@@ -288,7 +279,7 @@ func cmdUnlock(args []string) error {
 				if err != nil {
 					return err
 				}
-				opener.Identities = append(opener.Identities, id)
+				keyOpener.Identities = append(keyOpener.Identities, id)
 			}
 		} else {
 			ks, err := core.DefaultKeyStore()
@@ -303,20 +294,47 @@ func cmdUnlock(args []string) error {
 			if err != nil {
 				return err
 			}
-			opener.Identities = append(opener.Identities, id)
+			keyOpener.Identities = append(keyOpener.Identities, id)
 		}
+	}
+
+	type unlockGroup struct {
+		paths  []string
+		opener core.Opener
+	}
+	var groups []unlockGroup
+	if len(plan.Key) > 0 {
+		groups = append(groups, unlockGroup{paths: plan.Key, opener: keyOpener})
+	}
+	if len(plan.Dual) > 0 {
+		pass, err := askSecret("Separate second-factor password: ")
+		if err != nil {
+			return err
+		}
+		dualOpener := keyOpener
+		dualOpener.Password = pass
+		groups = append(groups, unlockGroup{paths: plan.Dual, opener: dualOpener})
+	}
+	if len(plan.Password) > 0 {
+		pass, err := askSecret("Password: ")
+		if err != nil {
+			return err
+		}
+		groups = append(groups, unlockGroup{paths: plan.Password, opener: core.Opener{Password: pass}})
 	}
 
 	opts := core.UnlockOptions{Extract: !has(flags, "no-extract"), RemoveEncrypted: has(flags, "rm")}
 	failed := len(plan.Bad)
-	for _, p := range append(append(plan.Password, plan.Key...), plan.Dual...) {
-		res, err := core.Unlock(p, opener, opts)
-		if err != nil {
-			failed++
-			fmt.Fprintf(os.Stderr, "failed   %s: %v\n", p, err)
-			continue
+	for _, group := range groups {
+		for _, path := range group.paths {
+			res, err := core.Unlock(path, group.opener, opts)
+			if err != nil {
+				failed++
+				fmt.Fprintf(os.Stderr, "failed   %s: %v\n", path, err)
+				continue
+			}
+			report("unlocked", res)
 		}
-		report("unlocked", res)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d failed", failed, len(paths))
