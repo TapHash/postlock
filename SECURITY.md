@@ -36,8 +36,14 @@ browser's WebCrypto (AES-GCM).
   ML-KEM-1024 (outer) and the X-Wing combination of ML-KEM-768 and X25519 (inner). A quantum
   computer running Shor's algorithm breaks X25519, but X25519 alone unlocks nothing: it is one
   of two inputs to the inner key, next to ML-KEM-768.
-- **Password mode:** only symmetric cryptography. Grover's algorithm at best halves effective
-  key length and parallelizes poorly; 256-bit outer keys keep 128-bit security against it.
+- **Password mode:** only symmetric cryptography, by design. A KEM such as ML-KEM establishes a
+  shared secret between parties who have none; a password already is one, so a KEM would add
+  nothing an attacker couldn't bypass by guessing the password. Grover's algorithm at best halves
+  effective key length and parallelizes poorly; 256-bit outer keys keep 128-bit security against
+  it (NIST defines its post-quantum security categories by the cost of AES key search). The
+  practical limit is password strength, hence the 12-character minimum and memory-hard
+  Argon2id (256 MiB) and scrypt. For high-value files, use key mode: a stolen key-locked file
+  offers nothing to guess without the key file.
 - Classic-only keys (X25519 `age1…`, SSH) are refused.
 
 ### Status

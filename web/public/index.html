@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Postlock: post-quantum encryption for your files</title>
-  <meta name="description" content="Lock files, folders and messages with two independent layers of post-quantum encryption (ML-KEM-1024 and ML-KEM-768). Free, open source, and it all happens on your device.">
+  <meta name="description" content="Lock files, folders and messages with two independent layers of encryption built to withstand quantum computers: ML-KEM-1024 and ML-KEM-768 for keys, Argon2id and scrypt for passwords. Free, open source, and it all happens on your device.">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#1d2bd8">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
@@ -34,12 +34,12 @@
 
     <div class="wrap hero-body">
       <h1>Keep today’s secrets safe from tomorrow’s computers.</h1>
-      <p class="lede">Postlock seals your files, folders and messages behind two independent layers of post-quantum encryption. It’s free and open source, and everything happens on your own device. Nothing is ever uploaded.</p>
+      <p class="lede">Postlock seals your files, folders and messages behind two independent layers of encryption built to withstand quantum computers. It’s free and open source, and everything happens on your own device. Nothing is ever uploaded.</p>
       <div class="hero-actions">
         <a class="btn btn-light" href="app.html">Open the web app</a>
         <a class="btn btn-outline-light" href="#download">Download the desktop app</a>
       </div>
-      <p class="hero-note">Outer layer: ML-KEM-1024 and AES-256. Inner layer: ML-KEM-768 and ChaCha20. Separate keys for each, so both would have to be broken.</p>
+      <p class="hero-note">With a key: ML-KEM-1024 outside, ML-KEM-768 inside. With a password: Argon2id and scrypt. Each layer has its own key, so both would have to be broken.</p>
     </div>
   </div>
 
@@ -263,6 +263,14 @@ sha256sum -c SHA256SUMS --ignore-missing</pre>
             <div>
               <p>No one can promise what future computers will do, but this is the strongest defense available today. Every way into a key-locked file goes through lattice cryptography: ML-KEM-1024 on the outside and ML-KEM-768 on the inside, the standard NIST chose after years of public analysis.</p>
               <p>X25519, a classic algorithm, appears only inside the inner layer as an extra lock next to ML-KEM-768. Breaking it opens nothing by itself: an attacker would still need ML-KEM-768 and then ML-KEM-1024. Password files use only symmetric cryptography, which known quantum algorithms don’t break.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Password mode doesn’t use ML-KEM. Is it still safe against quantum computers?</summary>
+            <div>
+              <p>Yes, as long as the password is strong. ML-KEM solves a different problem: agreeing on a secret key with someone you’ve never shared one with. That’s the kind of cryptography quantum computers threaten. With a password, the person opening the file already knows the secret, so there is nothing for ML-KEM to do. Both layers use symmetric encryption (AES-256-GCM and ChaCha20-Poly1305) with keys made from your password by Argon2id and scrypt.</p>
+              <p>Known quantum attacks only speed up guessing a symmetric key, and not by enough to matter: NIST measures its own post-quantum security levels against how hard it is to break AES. What limits password mode is the password itself. That’s why Postlock asks for at least 12 characters and makes every guess slow and memory-hungry.</p>
+              <p>For your most sensitive files, lock them to a post-quantum key instead. Someone who copies a key-locked file has nothing to guess: they’d also need your key file and its passphrase.</p>
             </div>
           </details>
           <details>

@@ -4,9 +4,11 @@
 they stay private even against future quantum computers. Free, open source, and everything
 happens on your own device.
 
-- **Two independent layers** on every file, each with its own keys: ML-KEM-1024 + AES-256-GCM
-  outside, X-Wing (ML-KEM-768 + X25519) + ChaCha20-Poly1305 inside. Passwords go through
-  Argon2id and scrypt. An attacker has to break both layers.
+- **Two independent layers** on every file, each with its own key. Locked to a key:
+  ML-KEM-1024 + AES-256-GCM outside, X-Wing (ML-KEM-768 + X25519) + ChaCha20-Poly1305 inside.
+  Locked with a password: Argon2id + AES-256-GCM outside, scrypt + ChaCha20-Poly1305 inside
+  (symmetric only, which needs no KEM; see [SECURITY.md](SECURITY.md)). An attacker has to
+  break both layers.
 - **Web app**: lock and unlock text and files in the browser. Nothing is uploaded; the page's
   Content Security Policy forbids it from opening any network connection.
 - **Desktop app** (Windows, macOS, Linux): right-click any file or folder to lock it,
