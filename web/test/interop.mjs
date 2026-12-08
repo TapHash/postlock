@@ -4,7 +4,7 @@
 //
 //   node web/test/interop.mjs           check
 //   node web/test/interop.mjs --write   also regenerate web/test/vectors/js
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -20,6 +20,13 @@ const vectors = join(here, "vectors");
 const PASSWORD = "interop test password 1";
 const plain = (n) => Uint8Array.from({ length: n }, (_, i) => i % 251);
 const write = process.argv.includes("--write");
+const joinBytes = (...parts) => {
+  const size = parts.reduce((total, part) => total + part.length, 0);
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) { out.set(part, offset); offset += part.length; }
+  return out;
+};
 
 let passed = 0;
 async function test(name, fn) {
@@ -120,7 +127,27 @@ await test("identity parser accepts CRLF and comments without changing key bytes
   assert.deepEqual(reparsed.seed, id.seed);
   assert.deepEqual(reparsed.outerSecret, id.outerSecret);
   assert.equal(reparsed.publicKey, id.publicKey);
-});
+})
+ 
+const goSeedVectorsPath = join(vectors, "go", "mlkem-seeds.json");
+if (existsSync(goSeedVectorsPath)) {
+  await test("Go and JavaScript derive identical ML-KEM public keys from shared seed vectors", async () => {
+    const vectorsFromGo = JSON.parse(readFileSync(goSeedVectorsPath, "utf8"));
+    assert.equal(vectorsFromGo.length, 16);
+    for (const [index, vector] of vectorsFromGo.entries()) {
+      const seed = globalThis.pqlib.base64urlnopad.decode(vector.seed);
+      const expectedPublicKey = globalThis.pqlib.base64urlnopad.decode(vector.encapsulation_key);
+      assert.equal(seed.length, 64, `Go vector ${index} seed length`);
+      const prefix = "POSTLOCK-SECRET-KEY-1";
+      const sum = globalThis.pqlib.sha256(joinBytes(new TextEncoder().encode(prefix), seed)).slice(0, 4);
+      const seedLine = prefix + globalThis.pqlib.base64urlnopad.encode(joinBytes(seed, sum));
+      const parsed = await P.parseIdentityText(id.inner + "\n" + seedLine + "\n");
+      assert.deepEqual(parsed.seed, seed, `Go vector ${index} seed round trip`);
+      assert.deepEqual(parsed.outerPublic, expectedPublicKey, `Go vector ${index} encapsulation key mismatch`);
+    }
+  });
+}
+;
 
 const goDir = join(vectors, "go");
 for (const name of readdirSync(goDir).sort()) {
@@ -219,6 +246,20 @@ if (write) {
   const msg = await P.lockBytes(new TextEncoder().encode("Hello from the browser ✓"), { password: PASSWORD });
   writeFileSync(join(out, "message.txt"), P.armor(msg));
   writeFileSync(join(out, "sealed-identity.plk"), await P.sealIdentity(id, PASSWORD));
+
+  const seedVectors = [];
+  const prefix = "POSTLOCK-SECRET-KEY-1";
+  for (let sample = 0; sample < 16; sample++) {
+    const seed = Uint8Array.from({ length: 64 }, (_, i) => (sample * 73 + i * 29 + (i >>> 1)) & 255);
+    const sum = globalThis.pqlib.sha256(joinBytes(new TextEncoder().encode(prefix), seed)).slice(0, 4);
+    const seedLine = prefix + globalThis.pqlib.base64urlnopad.encode(joinBytes(seed, sum));
+    const generated = await P.parseIdentityText(id.inner + "\n" + seedLine + "\n");
+    seedVectors.push({
+      seed: globalThis.pqlib.base64urlnopad.encode(seed),
+      encapsulation_key: globalThis.pqlib.base64urlnopad.encode(generated.outerPublic),
+    });
+  }
+  writeFileSync(join(out, "mlkem-seeds.json"), JSON.stringify(seedVectors, null, 2) + "\n");
   console.log("wrote", out);
 }
 
