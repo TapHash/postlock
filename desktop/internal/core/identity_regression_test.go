@@ -78,7 +78,6 @@ func FuzzParsePublicKey(f *testing.F) {
 	})
 }
 
-
 func TestKeyParsersRejectOversizedText(t *testing.T) {
 	if _, err := ParsePublicKey(publicPrefix + strings.Repeat("A", maxPublicKeyTextBytes)); err == nil {
 		t.Fatal("accepted an oversized public-key string")
