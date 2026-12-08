@@ -84,6 +84,39 @@ func TestKEMRoundTripAndMultipleRecipients(t *testing.T) {
 	}
 }
 
+func TestDualFactorOuterKind(t *testing.T) {
+	id, err := GenerateKEMIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, fileKey, err := EncryptDual(&buf, id.Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(fileKey)
+	if _, err := w.Write([]byte("inner age payload")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	kind, err := Inspect(bytes.NewReader(buf.Bytes()))
+	if err != nil || kind != KindDual {
+		t.Fatalf("kind = %v, err = %v", kind, err)
+	}
+	got, err := open(buf.Bytes(), id)
+	if err != nil || string(got) != "inner age payload" {
+		t.Fatalf("dual outer round trip: %v", err)
+	}
+	if _, err := open(buf.Bytes(), NewPasswordIdentity("separate password")); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("password opened dual outer layer: %v", err)
+	}
+	if _, _, err := EncryptDual(&bytes.Buffer{}, fastPassword("not a key recipient")); err == nil {
+		t.Fatal("dual-factor accepted a password recipient for the outer layer")
+	}
+}
+
 func TestSeedRestoresKey(t *testing.T) {
 	a, _ := GenerateKEMIdentity()
 	b, err := NewKEMIdentity(a.Seed())
