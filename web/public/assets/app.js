@@ -457,14 +457,28 @@
         const pasted = $("unlock-key").value.trim();
         if (pasted) {
           opener.identities.push(await PL.parseIdentityText(pasted));
+          $("unlock-key").value = "";
         } else if (unlockKeyBytes) {
           setStatus(status, "busy", "Opening your key file…");
-          opener.identities.push(await PL.loadIdentity(unlockKeyBytes, $("unlock-keypass").value));
+          const keyBytes = unlockKeyBytes;
+          try {
+            opener.identities.push(await PL.loadIdentity(keyBytes, $("unlock-keypass").value));
+          } finally {
+            keyBytes.fill(0);
+            if (unlockKeyBytes === keyBytes) unlockKeyBytes = null;
+            $("unlock-key-file-name").textContent = "";
+          }
         } else {
           throw new Error("Load your Postlock private key file or paste its two secret key lines.");
         }
       }
     } catch (err) {
+      for (const identity of opener.identities) PL.wipeIdentity(identity);
+      opener.identities.length = 0;
+      $("unlock-key").value = "";
+      $("unlock-keypass").value = "";
+      $("unlock-pw").value = "";
+      $("unlock-dual-pw").value = "";
       setStatus(status, "error", explain(err));
       go.disabled = false;
       return;
@@ -518,6 +532,12 @@
     } catch (err) {
       setStatus(status, "error", explain(err));
     } finally {
+      for (const identity of opener.identities) PL.wipeIdentity(identity);
+      opener.identities.length = 0;
+      $("unlock-pw").value = "";
+      $("unlock-dual-pw").value = "";
+      $("unlock-keypass").value = "";
+      $("unlock-key").value = "";
       go.disabled = false;
     }
   });
