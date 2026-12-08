@@ -147,7 +147,6 @@ if (existsSync(goSeedVectorsPath)) {
     }
   });
 }
-;
 
 const goDir = join(vectors, "go");
 for (const name of readdirSync(goDir).sort()) {
