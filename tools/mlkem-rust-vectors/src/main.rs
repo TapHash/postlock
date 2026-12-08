@@ -1,4 +1,4 @@
-use std::{env, error::Error, fs, path::PathBuf};
+use std::{env, error::Error, fs, io, path::PathBuf};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ml_kem::{DecapsulationKey1024, KeyExport, Seed};
@@ -13,9 +13,12 @@ struct SeedVector {
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().collect();
     if args.len() != 3 {
-        return Err(format!(
-            "usage: {} <go-seed-vectors.json> <rust-seed-vectors.json>",
-            PathBuf::from(&args[0]).display()
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "usage: {} <go-seed-vectors.json> <rust-seed-vectors.json>",
+                PathBuf::from(&args[0]).display()
+            ),
         )
         .into());
     }
@@ -23,7 +26,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let input = fs::read(&args[1])?;
     let vectors: Vec<SeedVector> = serde_json::from_slice(&input)?;
     if vectors.len() != 16 {
-        return Err(format!("expected 16 deterministic seed vectors, got {}", vectors.len()).into());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("expected 16 deterministic seed vectors, got {}", vectors.len()),
+        )
+        .into());
     }
 
     let mut verified = Vec::with_capacity(vectors.len());
@@ -32,7 +39,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         let seed_array: [u8; 64] = seed_bytes
             .as_slice()
             .try_into()
-            .map_err(|_| format!("vector {index}: ML-KEM seed must be exactly 64 bytes"))?;
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("vector {index}: ML-KEM seed must be exactly 64 bytes"),
+                )
+            })?;
         let seed: Seed = seed_array.into();
 
         // RustCrypto's seed-based key generation is a separate FIPS 203
@@ -40,18 +52,27 @@ fn run() -> Result<(), Box<dyn Error>> {
         let decapsulation_key = DecapsulationKey1024::from_seed(seed);
         let exported_seed = decapsulation_key.to_bytes();
         if exported_seed.as_slice() != seed_bytes.as_slice() {
-            return Err(format!("vector {index}: RustCrypto did not preserve the 64-byte seed").into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("vector {index}: RustCrypto did not preserve the 64-byte seed"),
+            )
+            .into());
         }
 
         let encapsulation_key = decapsulation_key.encapsulation_key().to_bytes();
         if encapsulation_key.as_slice().len() != 1568 {
-            return Err(format!("vector {index}: RustCrypto returned a non-1568-byte ML-KEM-1024 key").into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("vector {index}: RustCrypto returned a non-1568-byte ML-KEM-1024 key"),
+            )
+            .into());
         }
 
         let encoded_public_key = URL_SAFE_NO_PAD.encode(encapsulation_key.as_slice());
         if encoded_public_key != vector.encapsulation_key {
-            return Err(format!(
-                "vector {index}: RustCrypto public key differs from the Go ML-KEM-1024 output"
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("vector {index}: RustCrypto public key differs from the Go ML-KEM-1024 output"),
             )
             .into());
         }
