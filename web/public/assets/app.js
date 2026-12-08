@@ -482,6 +482,8 @@
     } catch (err) {
       for (const identity of opener.identities) PL.wipeIdentity(identity);
       opener.identities.length = 0;
+      if (unlockKeyBytes) unlockKeyBytes.fill(0);
+      unlockKeyBytes = null;
       $("unlock-key").value = "";
       $("unlock-keypass").value = "";
       $("unlock-pw").value = "";
@@ -541,6 +543,8 @@
     } finally {
       for (const identity of opener.identities) PL.wipeIdentity(identity);
       opener.identities.length = 0;
+      if (unlockKeyBytes) unlockKeyBytes.fill(0);
+      unlockKeyBytes = null;
       $("unlock-pw").value = "";
       $("unlock-dual-pw").value = "";
       $("unlock-keypass").value = "";
