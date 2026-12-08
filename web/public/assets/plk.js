@@ -145,6 +145,13 @@
     }
   }
 
+  function wipeIdentity(identity) {
+    if (!identity) return;
+    if (identity.outerSecret instanceof Uint8Array) identity.outerSecret.fill(0);
+    identity.inner = "";
+    identity.text = "";
+  }
+
   function encodePublicKey(ek, innerPub) {
     const payload = concat(ek, te.encode(innerPub));
     return PUB_PREFIX + L.base64urlnopad.encode(concat(payload, checksum(PUB_PREFIX, payload)));
@@ -562,7 +569,7 @@
   }
 
   globalThis.Postlock = Object.freeze({
-    PostlockError, generateIdentity, parsePublicKey, parseIdentityText,
+    PostlockError, generateIdentity, wipeIdentity, parsePublicKey, parseIdentityText,
     lockBlob, lockBytes, unlockBlob, unlockBytes, inspectBlob,
     armor, unarmor, isArmored, sealIdentity, loadIdentity, keyFileInfo,
     ARGON,
