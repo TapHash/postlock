@@ -62,8 +62,8 @@ func discard(f *os.File) {
 }
 
 // commitNoClobber moves tmp to dst without ever overwriting an existing file.
-// It prefers a hard link (atomic "create if not exists") and falls back to a
-// checked rename on filesystems without hard links (FAT/exFAT).
+// The hard link is an atomic "create if not exists". If the filesystem does not
+// support that operation, fail closed instead of falling back to a racy rename.
 func commitNoClobber(tmp, dst string) error {
 	err := os.Link(tmp, dst)
 	if err == nil {
@@ -79,11 +79,7 @@ func commitNoClobber(tmp, dst string) error {
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return statErr
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return err
-	}
-	syncDir(filepath.Dir(dst))
-	return nil
+	return fmt.Errorf("cannot safely commit output without hard-link support: %w", err)
 }
 
 // commitAutoName commits tmp to dst, or to "name (1).ext", "name (2).ext", …
