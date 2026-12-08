@@ -42,7 +42,7 @@ const (
 var b64 = base64.RawURLEncoding
 
 const (
-	maxPublicKeyTextBytes = 4096
+	maxPublicKeyTextBytes = 8192
 	maxIdentityTextBytes  = 1 << 20
 )
 
