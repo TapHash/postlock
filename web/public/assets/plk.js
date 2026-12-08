@@ -33,7 +33,7 @@
   const wrong = () => new PostlockError("wrong-secret", "Wrong password or key for this file.");
   const damaged = (m) => new PostlockError("damaged", m || "This file is damaged, incomplete, or was changed after it was locked.");
 
-  function validateInnerScrypt(maxWorkFactor = 18) {
+  function validateInnerScrypt(requireScrypt = false, maxWorkFactor = 18) {
     const maxHeaderBytes = 1024 * 1024;
     let pending = new Uint8Array(0);
     let complete = false;
@@ -52,8 +52,14 @@
             if (lineEnd + 1 > maxHeaderBytes) throw damaged("The inner header is too large.");
             const lines = text.slice(0, lineEnd).split("\n");
             if (lines[0] !== "age-encryption.org/v1") throw damaged("The inner header is invalid.");
+            let scryptCount = 0;
             for (const line of lines) {
-              if (!line.startsWith("-> scrypt")) continue;
+              if (!line.startsWith("-> ")) continue;
+              if (!line.startsWith("-> scrypt ")) {
+                if (requireScrypt) throw damaged("Dual-Factor files must use a password-protected inner layer.");
+                continue;
+              }
+              scryptCount++;
               const fields = line.split(" ");
               if (fields.length !== 4 || fields[0] !== "->" || fields[1] !== "scrypt" || !/^[1-9][0-9]*$/.test(fields[3])) {
                 throw damaged("The inner password settings are invalid.");
@@ -63,6 +69,7 @@
                 throw new PostlockError("kdf-too-expensive", "This file requires a newer or more capable Postlock version.");
               }
             }
+            if (requireScrypt && scryptCount !== 1) throw damaged("Dual-Factor files must contain exactly one inner password recipient.");
             controller.enqueue(pending);
             pending = new Uint8Array(0);
             complete = true;
@@ -406,7 +413,7 @@
     const header = new Uint8Array(await blob.slice(0, hl).arrayBuffer());
     if (header.length !== hl) throw damaged();
     const payloadKey = await openHeader(header, opener);
-    const outerPlain = blob.slice(hl).stream().pipeThrough(decryptStream(payloadKey)).pipeThrough(validateInnerScrypt());
+    const outerPlain = blob.slice(hl).stream().pipeThrough(decryptStream(payloadKey)).pipeThrough(validateInnerScrypt(start[9] === KIND_DUAL));
 
     const d = new L.Decrypter();
     if (opener.password != null) d.addPassphrase(opener.password);
