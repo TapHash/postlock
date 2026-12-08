@@ -241,7 +241,7 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 				return "", err
 			}
 			if d := filepath.Dir(name); d != "." {
-				if err := root.MkdirAll(d, 0o755); err != nil {
+				if err := root.MkdirAll(d, 0o700); err != nil {
 					return "", err
 				}
 			}
