@@ -68,12 +68,15 @@ jobs:
           POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
           node ../web/test/interop.mjs --write
           POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
-      - name: Fuzz untrusted file parsers
+      - name: Fuzz untrusted file parsers and ML-KEM key imports
         run: |
           go test -run=^$ -fuzz=FuzzDecrypt -fuzztime=10s ./internal/plk
+          go test -run=^$ -fuzz=FuzzNewKEMIdentity -fuzztime=10s ./internal/plk
+          go test -run=^$ -fuzz=FuzzNewKEMRecipient -fuzztime=10s ./internal/plk
           go test -run=^$ -fuzz=FuzzSafeArchivePath -fuzztime=10s ./internal/core
           go test -run=^$ -fuzz=FuzzRequireInnerScrypt -fuzztime=10s ./internal/core
           go test -run=^$ -fuzz=FuzzParseIdentityText -fuzztime=10s ./internal/core
+          go test -run=^$ -fuzz=FuzzParsePublicKey -fuzztime=10s ./internal/core
       - name: Cross-compile every release target
         run: ./scripts/build-release.sh ci "$RUNNER_TEMP/dist" linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64
 
