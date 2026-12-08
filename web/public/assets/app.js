@@ -195,6 +195,10 @@
 
   const lockPw = $("lock-pw"), lockPw2 = $("lock-pw2"), meter = $("lock-pw-strength");
   const strengthText = ["", "Too short", "Okay, but longer is better", "Strong", "Very strong"];
+  document.querySelectorAll('input[name="lock-method"]').forEach((input) => {
+    input.addEventListener("change", () => lockPw.dispatchEvent(new Event("input")));
+  });
+  lockPw.dispatchEvent(new Event("input"));
   lockPw.addEventListener("input", () => {
     const level = strength(lockPw.value);
     meter.dataset.level = String(level);
