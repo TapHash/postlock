@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"os"
@@ -150,6 +151,115 @@ func TestTwoIndependentLayers(t *testing.T) {
 	if got, err := UnlockBytes(sealed, keyOpen(id)); err != nil || string(got) != "layered secret" {
 		t.Fatal(err)
 	}
+}
+
+func TestRemoveOriginalRejectsReplacement(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.txt")
+	replacement := filepath.Join(dir, "replacement.txt")
+	original := []byte("secret")
+	changed := []byte("public")
+	if err := os.WriteFile(src, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(original)
+	if err := os.WriteFile(replacement, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, src); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := removeOriginalIfUnchanged(src, before, sum[:])
+	if err != nil || removed {
+		t.Fatalf("replacement was removed: removed=%v err=%v", removed, err)
+	}
+	got, err := os.ReadFile(src)
+	if err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("replacement was not preserved: %v", err)
+	}
+}
+
+func TestRemoveOriginalRejectsModeChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not fully represented on Windows")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.txt")
+	if err := os.WriteFile(src, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("secret"))
+	if err := os.Chmod(src, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := removeOriginalIfUnchanged(src, before, sum[:])
+	if err != nil || removed {
+		t.Fatalf("file with changed permissions was removed: removed=%v err=%v", removed, err)
+	}
+	if _, err := os.Stat(src); err != nil {
+		t.Fatalf("file with changed permissions was not preserved: %v", err)
+	}
+}
+
+func TestRemoveOriginalRejectsChangedContent(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.txt")
+	original := []byte("secret")
+	changed := []byte("public")
+	if err := os.WriteFile(src, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(original)
+	if err := os.WriteFile(src, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := removeOriginalIfUnchanged(src, before, sum[:])
+	if err != nil || removed {
+		t.Fatalf("changed file was removed: removed=%v err=%v", removed, err)
+	}
+	got, err := os.ReadFile(src)
+	if err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("changed file was not preserved: %v", err)
+	}
+}
+
+func FuzzSafeArchivePath(f *testing.F) {
+	for _, seed := range []string{"", ".", "../secret", "/etc/passwd", "a/../../b", "folder/file.txt", "folder\\\\file.txt", "žabe/file"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, name string) {
+		path, err := safeArchivePath(name)
+		if err != nil {
+			return
+		}
+		if !filepath.IsLocal(path) || filepath.IsAbs(path) {
+			t.Fatalf("accepted non-local path %q", path)
+		}
+	})
 }
 
 func TestRemoveOriginal(t *testing.T) {
@@ -391,6 +501,47 @@ func lockTar(t *testing.T, p string, entries []tar.Header, body string) {
 		t.Fatal(err)
 	}
 	writeFile(t, p, sealed)
+}
+
+func TestSafeArchivePathLimits(t *testing.T) {
+	if _, err := safeArchivePath(strings.Repeat("a", maxArchivePathBytes+1)); err == nil {
+		t.Fatal("accepted an overlong archive path")
+	}
+	if _, err := safeArchivePath("folder/../outside.txt"); err == nil {
+		t.Fatal("accepted a path containing traversal")
+	}
+	if runtime.GOOS == "windows" {
+		for _, name := range []string{"file.txt:stream", "CON", "CONIN$", "COM¹", "LPT³", "folder/NUL.txt", "trailing."} {
+			if _, err := safeArchivePath(name); err == nil {
+				t.Fatalf("accepted unsafe Windows path %q", name)
+			}
+		}
+	}
+}
+
+func TestArchiveLimits(t *testing.T) {
+	var limits archiveLimits
+	for range maxArchiveEntries {
+		if err := limits.addEntry(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := limits.addEntry(); err == nil {
+		t.Fatal("accepted too many archive entries")
+	}
+	if err := limits.addBytes(maxArchiveBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := limits.addBytes(1); err == nil {
+		t.Fatal("accepted archive data over the size limit")
+	}
+	var invalid archiveLimits
+	if err := invalid.addBytes(-1); err == nil {
+		t.Fatal("accepted a negative archive size")
+	}
+	if maxArchivePathBytes != 4096 {
+		t.Fatal("archive path limit changed unexpectedly")
+	}
 }
 
 func TestMaliciousArchivesRejected(t *testing.T) {

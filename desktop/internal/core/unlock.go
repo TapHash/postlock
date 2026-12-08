@@ -3,6 +3,7 @@ package core
 import (
 	"archive/tar"
 	"bufio"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -96,7 +97,7 @@ func plainName(name string) string {
 // file (both layers) has been authenticated; on any error nothing is left behind.
 func Unlock(src string, opener Opener, o UnlockOptions) (Result, error) {
 	res := Result{Src: src}
-	fi, err := os.Stat(src)
+	fi, err := os.Lstat(src)
 	if err != nil {
 		return res, err
 	}
@@ -108,8 +109,13 @@ func Unlock(src string, opener Opener, o UnlockOptions) (Result, error) {
 		return res, err
 	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !sameFileInfo(fi, opened) {
+		return res, errors.New("encrypted file changed before it could be unlocked")
+	}
 
-	cr := &countingReader{r: f, total: fi.Size(), fn: o.Progress}
+	cipherHash := sha256.New()
+	cr := &countingReader{r: io.TeeReader(f, cipherHash), total: fi.Size(), fn: o.Progress}
 	r, err := openLayers(cr, opener)
 	if err != nil {
 		if errors.Is(err, ErrWrongSecret) || errors.Is(err, ErrNotLocked) {
@@ -158,8 +164,13 @@ func Unlock(src string, opener Opener, o UnlockOptions) (Result, error) {
 
 	if o.RemoveEncrypted {
 		f.Close()
-		if err := os.Remove(src); err == nil {
+		removed, err := removeOriginalIfUnchanged(src, fi, cipherHash.Sum(nil))
+		if err != nil {
+			res.Note = "encrypted original kept: " + err.Error()
+		} else if removed {
 			res.Removed = true
+		} else {
+			res.Note = "encrypted original kept: it changed while being unlocked"
 		}
 	}
 	return res, nil
@@ -187,6 +198,7 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 	defer root.Close()
 
 	tr := tar.NewReader(r)
+	var limits archiveLimits
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -194,6 +206,9 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 		}
 		if err != nil {
 			return "", fmt.Errorf("damaged archive: %w", err)
+		}
+		if err := limits.addEntry(); err != nil {
+			return "", err
 		}
 		name, err := safeArchivePath(hdr.Name)
 		if err != nil {
@@ -208,6 +223,9 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 				return "", err
 			}
 		case tar.TypeReg:
+			if err := limits.addBytes(hdr.Size); err != nil {
+				return "", err
+			}
 			if d := filepath.Dir(name); d != "." {
 				if err := root.MkdirAll(d, 0o755); err != nil {
 					return "", err
@@ -273,16 +291,29 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 // safeArchivePath validates a tar entry name and converts it to a local path.
 func safeArchivePath(name string) (string, error) {
 	bad := func() (string, error) { return "", fmt.Errorf("unsafe path in archive: %q", name) }
-	if name == "" || strings.ContainsRune(name, 0) {
+	if name == "" || len(name) > maxArchivePathBytes || strings.ContainsRune(name, 0) || strings.HasPrefix(name, "/") {
 		return bad()
 	}
-	// A backslash is an ordinary character in Unix file names, but a path
-	// separator on Windows.
-	if runtime.GOOS == "windows" && strings.Contains(name, `\`) {
+	if strings.Contains(name, "//") {
 		return bad()
 	}
-	if strings.HasPrefix(name, "/") {
-		return bad()
+	for _, part := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
+		if part == ".." {
+			return bad()
+		}
+		if runtime.GOOS == "windows" {
+			if strings.ContainsAny(part, `\\:`) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+				return bad()
+			}
+			base := strings.ToUpper(strings.SplitN(part, ".", 2)[0])
+			switch base {
+			case "CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL",
+				"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+				"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+				"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³":
+				return bad()
+			}
+		}
 	}
 	clean := path.Clean(strings.TrimSuffix(name, "/"))
 	if clean == "." {

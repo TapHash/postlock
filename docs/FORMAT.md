@@ -51,8 +51,11 @@ wrapped    48 bytes  AEAD(kek, ZERO, file_key, aad = magic..a_salt)
 
 `kek = Argon2id(password UTF-8, a_salt, time, memory, lanes, 32 bytes)` (RFC 9106, version 0x13).
 
-Readers reject `lanes` outside 1..16, `time` outside 1..10, and `memory` above 1 GiB or below
-`8 × lanes`, before doing any work. A password file has exactly one wrapped key.
+Readers reject `lanes` outside 1..4, `time` outside 1..3, and `memory` above 256 MiB or below
+`8 × lanes`, before doing any work. A password file has exactly one wrapped key. Official Postlock
+writers use 256 MiB, 3 passes and 4 lanes; larger non-standard PLK1 profiles are rejected to bound
+resource use. The inner age password stanza is limited to scrypt work factor 2^18, matching the
+Postlock writer.
 
 ### kind 0x02: keys
 

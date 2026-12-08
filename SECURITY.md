@@ -92,8 +92,11 @@ core (`desktop/internal/core`) is built and tested around that:
   both layers with the file keys captured during encryption, checking both header MACs and
   every chunk of both layers, then compares a SHA-256 of the plaintext with what was read.
 - **Removes originals only when safe:** after verification, only if the user asked, and only
-  if the file's size and modification time are unchanged. For folders it removes exactly the
-  files it archived; anything new is kept.
+  if the file identity, permissions, size, modification time and SHA-256 content still match.
+  The source is moved to a private quarantine directory and checked again before deletion.
+  If it changed, Postlock restores it without replacing an existing path; if restoration is
+  unavailable, the exact quarantine path is reported. For folders it removes only verified
+  files and directories with their original identity; anything new is kept.
 - **No partial plaintext.** Decrypted output only appears under its real name after the whole
   file authenticated. On any error, temporary files are deleted.
 - **Safe extraction.** Folder archives are unpacked with `os.Root` (no `..`, absolute paths
@@ -106,8 +109,10 @@ core (`desktop/internal/core`) is built and tested around that:
   a checksum so a truncated copy is rejected instead of silently failing.
 - **Minimal dependencies:** age, golang.org/x/{crypto,sys,term}, and zenity for dialogs. No
   cgo. Builds are reproducible (`-trimpath`, fixed build ID and timestamps).
-- **Hostile input:** headers are bounds-checked before any work (recipient count, Argon2id
-  memory capped at 1 GiB), armored text is capped at 64 MiB, and the decoder is fuzzed.
+- **Hostile input:** headers are bounds-checked before expensive work (recipient count, Argon2id
+  memory capped at 256 MiB, scrypt work factor capped at 2^18), armored text is capped at 64 MiB,
+  and archive extraction is capped at 100,000 entries, 1 TiB of expanded data and 4,096-byte
+  paths. The PLK decoder and archive-path validator have fuzz targets.
 - **Right-click integration** writes only per-user entries (HKCU on Windows, ~/.local on
   Linux), marks every file it creates, and removes exactly those on uninstall. Shortcut
   creation passes paths to PowerShell through environment variables, never through the

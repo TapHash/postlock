@@ -52,6 +52,10 @@ const goDir = join(vectors, "go");
 for (const name of readdirSync(goDir).sort()) {
   const data = new Uint8Array(readFileSync(join(goDir, name)));
   await test(`open Go file ${name}`, async () => {
+    if (name === "pw-scrypt19.plk") {
+      await rejects(P.unlockBytes(data, { password: PASSWORD }));
+      return;
+    }
     if (name === "sealed-identity.plk") {
       const got = await P.loadIdentity(data, PASSWORD);
       assert.equal(got.publicKey, id.publicKey);
@@ -80,6 +84,16 @@ await test("tampering anywhere is detected", async () => {
     bad[off] ^= 1;
     await rejects(P.unlockBytes(bad, { identities: [id] }));
   }
+});
+
+await test("rejects outer Argon2id parameters above the local cap", async () => {
+  const data = new Uint8Array(readFileSync(join(goDir, "pw-1.plk")));
+  const bad = data.slice();
+  bad[10] = 0;
+  bad[11] = 4;
+  bad[12] = 0;
+  bad[13] = 1;
+  await rejects(P.unlockBytes(bad, { password: PASSWORD }), "damaged");
 });
 
 await test("truncation and appended data are detected", async () => {

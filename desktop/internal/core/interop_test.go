@@ -2,7 +2,9 @@ package core
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -82,6 +84,36 @@ func TestInteropVectors(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "sealed-identity.plk"), sealed, 0o644)
 	}
 
+	outerRs, _, err := (Secret{Password: vectorPassword}).layers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt := bytes.Repeat([]byte{1}, 16)
+	wrapped := bytes.Repeat([]byte{2}, 32)
+	mac := bytes.Repeat([]byte{3}, 32)
+	inner := fmt.Sprintf("age-encryption.org/v1\n-> scrypt %s 19\n%s\n--- %s\n",
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(wrapped),
+		base64.RawStdEncoding.EncodeToString(mac))
+	var highScrypt bytes.Buffer
+	outerWriter, fileKey, err := plk.Encrypt(&highScrypt, outerRs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(fileKey)
+	if _, err := io.WriteString(outerWriter, inner); err != nil {
+		t.Fatal(err)
+	}
+	if err := outerWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if write {
+		os.WriteFile(filepath.Join(vectorDir, "go", "pw-scrypt19.plk"), highScrypt.Bytes(), 0o644)
+	}
+	if _, err := UnlockBytes(highScrypt.Bytes(), Opener{Password: vectorPassword}); err == nil {
+		t.Fatal("accepted an excessive inner scrypt work factor")
+	}
+
 	// Open everything the JavaScript implementation wrote.
 	jsDir := filepath.Join(vectorDir, "js")
 	entries, err := os.ReadDir(jsDir)
@@ -93,6 +125,12 @@ func TestInteropVectors(t *testing.T) {
 		name := e.Name()
 		data, _ := os.ReadFile(filepath.Join(jsDir, name))
 		switch {
+		case name == "pw-scrypt19.plk":
+			_, err := UnlockBytes(data, Opener{Password: vectorPassword})
+			if err == nil {
+				t.Fatal("accepted an excessive inner scrypt work factor")
+			}
+			continue
 		case name == "sealed-identity.plk":
 			got, err := LoadIdentity(data, vectorPassword)
 			if err != nil || got.PublicKey().String() != id.PublicKey().String() {

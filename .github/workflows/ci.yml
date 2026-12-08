@@ -63,6 +63,14 @@ jobs:
         run: go mod tidy -diff
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Cross-check browser and desktop encryption
+        run: |
+          POSTLOCK_WRITE_VECTORS=1 go test -count=1 ./internal/core -run TestInteropVectors
+          node ../web/test/interop.mjs
+      - name: Fuzz untrusted file parsers
+        run: |
+          go test -run=^$ -fuzz=FuzzDecrypt -fuzztime=10s ./internal/plk
+          go test -run=^$ -fuzz=FuzzSafeArchivePath -fuzztime=10s ./internal/core
       - name: Cross-compile every release target
         run: ./scripts/build-release.sh ci "$RUNNER_TEMP/dist" linux-amd64 linux-arm64 windows-amd64 windows-arm64 darwin-amd64 darwin-arm64
 
@@ -80,6 +88,7 @@ jobs:
         working-directory: web/vendor-src
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
+          npm audit --audit-level=high
           npm audit signatures
           npm run build
       - name: The committed bundle must match the rebuild byte for byte

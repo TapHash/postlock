@@ -23,7 +23,7 @@
   const CHUNK = 64 * 1024, TAG = 16, ENC_CHUNK = CHUNK + TAG;
   const MAX_RECIPIENTS = 16;
   const ARGON = { m: 256 * 1024, t: 3, p: 4 };
-  const ARGON_LIMITS = { m: 1024 * 1024, t: 10, p: 16 };
+  const ARGON_LIMITS = { m: ARGON.m, t: ARGON.t, p: ARGON.p };
   const PUB_PREFIX = "plk1", SECRET_PREFIX = "POSTLOCK-SECRET-KEY-1";
   const ARMOR_BEGIN = "-----BEGIN POSTLOCK MESSAGE-----", ARMOR_END = "-----END POSTLOCK MESSAGE-----";
 
@@ -32,6 +32,50 @@
   }
   const wrong = () => new PostlockError("wrong-secret", "Wrong password or key for this file.");
   const damaged = (m) => new PostlockError("damaged", m || "This file is damaged, incomplete, or was changed after it was locked.");
+
+  function validateInnerScrypt(maxWorkFactor = 18) {
+    const maxHeaderBytes = 1024 * 1024;
+    let pending = new Uint8Array(0);
+    let complete = false;
+    return new TransformStream({
+      transform(chunk, controller) {
+        if (complete) {
+          controller.enqueue(chunk);
+          return;
+        }
+        pending = concat(pending, chunk);
+        const text = td.decode(pending);
+        const marker = text.indexOf("\n--- ");
+        if (marker >= 0) {
+          const lineEnd = text.indexOf("\n", marker + 1);
+          if (lineEnd >= 0) {
+            if (lineEnd + 1 > maxHeaderBytes) throw damaged("The inner header is too large.");
+            const lines = text.slice(0, lineEnd).split("\n");
+            if (lines[0] !== "age-encryption.org/v1") throw damaged("The inner header is invalid.");
+            for (const line of lines) {
+              if (!line.startsWith("-> scrypt")) continue;
+              const fields = line.split(" ");
+              if (fields.length !== 4 || fields[0] !== "->" || fields[1] !== "scrypt" || !/^[1-9][0-9]*$/.test(fields[3])) {
+                throw damaged("The inner password settings are invalid.");
+              }
+              const logN = Number(fields[3]);
+              if (!Number.isSafeInteger(logN) || logN > maxWorkFactor) {
+                throw new PostlockError("kdf-too-expensive", "This file requires a newer or more capable Postlock version.");
+              }
+            }
+            controller.enqueue(pending);
+            pending = new Uint8Array(0);
+            complete = true;
+            return;
+          }
+        }
+        if (pending.length > maxHeaderBytes) throw damaged("The inner header is too large or incomplete.");
+      },
+      flush() {
+        if (!complete) throw damaged("The inner header is too large or incomplete.");
+      },
+    });
+  }
 
   // ------------------------------------------------------------ byte helpers
 
@@ -358,7 +402,7 @@
     const header = new Uint8Array(await blob.slice(0, hl).arrayBuffer());
     if (header.length !== hl) throw damaged();
     const payloadKey = await openHeader(header, opener);
-    const outerPlain = blob.slice(hl).stream().pipeThrough(decryptStream(payloadKey));
+    const outerPlain = blob.slice(hl).stream().pipeThrough(decryptStream(payloadKey)).pipeThrough(validateInnerScrypt());
 
     const d = new L.Decrypter();
     if (opener.password != null) d.addPassphrase(opener.password);

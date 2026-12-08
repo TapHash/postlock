@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +16,33 @@ import (
 // tempPrefix marks Postlock's in-progress files. They are written next to the
 // final destination (same filesystem) so the final step is an atomic link or
 // rename, and they are removed on every error path.
-const tempPrefix = ".postlock-"
+const (
+	tempPrefix          = ".postlock-"
+	maxArchiveEntries   = 100_000
+	maxArchivePathBytes = 4096
+	maxArchiveBytes     = int64(1 << 40)
+)
+
+type archiveLimits struct {
+	entries int
+	bytes   int64
+}
+
+func (l *archiveLimits) addEntry() error {
+	if l.entries >= maxArchiveEntries {
+		return fmt.Errorf("archive contains more than %d entries", maxArchiveEntries)
+	}
+	l.entries++
+	return nil
+}
+
+func (l *archiveLimits) addBytes(n int64) error {
+	if n < 0 || n > maxArchiveBytes-l.bytes {
+		return fmt.Errorf("archive exceeds the %d-byte limit", maxArchiveBytes)
+	}
+	l.bytes += n
+	return nil
+}
 
 // ErrExists is returned when the destination already exists and the caller
 // did not ask for an automatically numbered name.
@@ -123,12 +151,65 @@ func syncDir(dir string) {
 
 // sameFileState reports whether a file still looks exactly like it did when
 // we read it. Originals are only removed if nothing changed in between.
-func sameFileState(path string, before fs.FileInfo) bool {
+func sameFileInfo(before, now fs.FileInfo) bool {
+	return before != nil && now != nil && before.Mode().IsRegular() && now.Mode().IsRegular() &&
+		os.SameFile(before, now) && before.Mode() == now.Mode() && before.Size() == now.Size() && before.ModTime().Equal(now.ModTime())
+}
+
+func sameFileState(path string, before fs.FileInfo, wantHash []byte) bool {
 	now, err := os.Lstat(path)
+	if err != nil || !sameFileInfo(before, now) {
+		return false
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
-	return now.Mode().IsRegular() && now.Size() == before.Size() && now.ModTime().Equal(before.ModTime())
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !sameFileInfo(before, opened) {
+		return false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	after, err := f.Stat()
+	if err != nil || !sameFileInfo(before, after) {
+		return false
+	}
+	now, err = os.Lstat(path)
+	return err == nil && sameFileInfo(before, now) && bytes.Equal(h.Sum(nil), wantHash)
+}
+
+func removeOriginalIfUnchanged(path string, before fs.FileInfo, wantHash []byte) (bool, error) {
+	if !sameFileState(path, before, wantHash) {
+		return false, nil
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(path), tempPrefix+"remove-*")
+	if err != nil {
+		return false, err
+	}
+	quarantine := filepath.Join(dir, filepath.Base(path))
+	if err := os.Rename(path, quarantine); err != nil {
+		os.Remove(dir)
+		return false, nil
+	}
+	if sameFileState(quarantine, before, wantHash) {
+		if err := os.Remove(quarantine); err != nil {
+			return false, fmt.Errorf("could not remove verified original; it is preserved at %s: %w", quarantine, err)
+		}
+		os.Remove(dir)
+		syncDir(filepath.Dir(path))
+		return true, nil
+	}
+	if err := os.Link(quarantine, path); err == nil {
+		os.Remove(quarantine)
+		os.Remove(dir)
+		syncDir(filepath.Dir(path))
+		return false, nil
+	}
+	return false, fmt.Errorf("source changed during removal and was preserved at %s", quarantine)
 }
 
 // countingReader reports progress as bytes flow through it.
