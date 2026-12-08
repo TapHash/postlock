@@ -18,6 +18,9 @@ func TestExtractedArchiveDefaultsToPrivatePermissions(t *testing.T) {
 		{Name: "private/", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "private/secret.txt", Typeflag: tar.TypeReg, Mode: 0o644},
 		{Name: "private/run.sh", Typeflag: tar.TypeReg, Mode: 0o755},
+		// No explicit tar.TypeDir entry for implicit/: extraction creates it
+		// while processing this regular file.
+		{Name: "implicit/secret.txt", Typeflag: tar.TypeReg, Mode: 0o644},
 	}, "sensitive plaintext")
 
 	result, err := Unlock(encrypted, pwOpen, UnlockOptions{Extract: true})
@@ -30,8 +33,11 @@ func TestExtractedArchiveDefaultsToPrivatePermissions(t *testing.T) {
 		want os.FileMode
 	}{
 		{result.Dst, 0o700},
-		{filepath.Join(result.Dst, "secret.txt"), 0o600},
-		{filepath.Join(result.Dst, "run.sh"), 0o700},
+		{filepath.Join(result.Dst, "private"), 0o700},
+		{filepath.Join(result.Dst, "private", "secret.txt"), 0o600},
+		{filepath.Join(result.Dst, "private", "run.sh"), 0o700},
+		{filepath.Join(result.Dst, "implicit"), 0o700},
+		{filepath.Join(result.Dst, "implicit", "secret.txt"), 0o600},
 	}
 	for _, check := range checks {
 		info, err := os.Stat(check.path)
