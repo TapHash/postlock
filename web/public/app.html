@@ -147,6 +147,12 @@
               <input type="password" id="unlock-pw" autocomplete="current-password" spellcheck="false">
             </label>
           </div>
+          <div id="unlock-dual-pw-wrap" hidden>
+            <label class="field"><span>Dual-Factor second password</span>
+              <input type="password" id="unlock-dual-pw" autocomplete="current-password" spellcheck="false">
+            </label>
+            <p class="hint">This is separate from the passphrase that protects your private key file.</p>
+          </div>
           <div id="unlock-key-wrap" hidden>
             <label class="field"><span>Your private key</span>
               <textarea id="unlock-key" class="mono" rows="3" spellcheck="false" autocomplete="off" placeholder="Load your key file below, or paste its two secret key lines"></textarea>
