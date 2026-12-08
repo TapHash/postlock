@@ -9,17 +9,8 @@ permissions: {}
 
 jobs:
   build:
-    name: Build ${{ matrix.name }}
-    strategy:
-      matrix:
-        include:
-          - name: Windows and Linux
-            os: ubuntu-latest
-            targets: windows-amd64 windows-arm64 linux-amd64 linux-arm64
-          - name: macOS
-            os: macos-latest
-            targets: darwin-arm64 darwin-amd64
-    runs-on: ${{ matrix.os }}
+    name: Build Windows and Linux
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     defaults:
@@ -39,12 +30,11 @@ jobs:
           go mod verify
           go test -count=1 ./...
       - name: Windows icon and manifest
-        if: runner.os == 'Linux'
         working-directory: desktop/cmd/postlock
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          num=$(echo "${TAG#v}" | grep -oE '^[0-9]+(\.[0-9]+){0,3}')
+          num=$(echo "${TAG#v}" | grep -oE '^[0-9]+(\\.[0-9]+){0,3}')
           go run github.com/tc-hib/go-winres@v0.3.3 simply \
             --arch amd64,arm64 --out rsrc --manifest gui \
             --icon ../../packaging/icon.png \
@@ -54,25 +44,64 @@ jobs:
       - name: Build archives
         env:
           TAG: ${{ github.ref_name }}
-          TARGETS: ${{ matrix.targets }}
-        run: ./scripts/build-release.sh "$TAG" "$GITHUB_WORKSPACE/dist" $TARGETS
+        run: ./scripts/build-release.sh "$TAG" "$GITHUB_WORKSPACE/dist" windows-amd64 windows-arm64 linux-amd64 linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ runner.os }}
+          name: dist-windows-linux
+          path: dist/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    # Use the standard hosted macOS label; cross-compile both Apple targets
+    # rather than depending on scarce macOS ARM64 runners.
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [darwin-arm64, darwin-amd64]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache: false
+      - name: Verify module checksums and run tests
+        run: |
+          go mod verify
+          go test -count=1 ./...
+      - name: Build macOS archive
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.arch }}
+        run: ./scripts/build-release.sh "$TAG" "$GITHUB_WORKSPACE/dist" "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
   publish:
     name: Attest and publish
-    needs: build
+    # Windows/Linux are enough for a usable first release. macOS artifacts are
+    # included automatically when those jobs pass; a runner-capacity outage
+    # must not suppress already-built Windows/Linux downloads.
+    needs: [build, build-macos]
+    if: always() && needs.build.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'failure' || needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'skipped')
     runs-on: ubuntu-latest
-    # Create a "release" environment with yourself as required reviewer
-    # (docs/GITHUB_SETUP.md): nothing is published without your approval.
     environment: release
     permissions:
-      contents: write      # create the GitHub release
-      id-token: write      # sign the build provenance
-      attestations: write  # store the attestation
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -85,9 +114,7 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
-      - name: Create a draft with every asset, then publish
-        # With release immutability on, assets can't change after publishing,
-        # so they're all attached to a draft first.
+      - name: Create a draft with every available asset, then publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
