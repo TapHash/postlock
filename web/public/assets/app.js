@@ -195,10 +195,6 @@
 
   const lockPw = $("lock-pw"), lockPw2 = $("lock-pw2"), meter = $("lock-pw-strength");
   const strengthText = ["", "Too short", "Okay, but longer is better", "Strong", "Very strong"];
-  document.querySelectorAll('input[name="lock-method"]').forEach((input) => {
-    input.addEventListener("change", () => lockPw.dispatchEvent(new Event("input")));
-  });
-  lockPw.dispatchEvent(new Event("input"));
   lockPw.addEventListener("input", () => {
     const level = strength(lockPw.value);
     meter.dataset.level = String(level);
@@ -212,6 +208,10 @@
       : "Use at least 12 characters." + note;
     lockPw.removeAttribute("aria-invalid");
   });
+  document.querySelectorAll('input[name="lock-method"]').forEach((input) => {
+    input.addEventListener("change", () => lockPw.dispatchEvent(new Event("input")));
+  });
+  lockPw.dispatchEvent(new Event("input"));
   $("lock-pw-gen").addEventListener("click", () => {
     const pw = generatePassword();
     lockPw.value = pw;
