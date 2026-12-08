@@ -150,6 +150,7 @@ if (existsSync(goSeedVectorsPath)) {
 
 const goDir = join(vectors, "go");
 for (const name of readdirSync(goDir).sort()) {
+  if (name === "mlkem-seeds.json") continue; // validated as deterministic ML-KEM key vectors above
   const data = new Uint8Array(readFileSync(join(goDir, name)));
   await test(`open Go file ${name}`, async () => {
     if (name === "pw-scrypt19.plk") {
