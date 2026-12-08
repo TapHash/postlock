@@ -157,23 +157,51 @@ func newReader(src io.Reader, key []byte) *reader {
 	return &reader{src: src, aead: a, enc: make([]byte, encChunk+1), first: true}
 }
 
+func (r *reader) clearBuffers() {
+	clear(r.plain[:cap(r.plain)])
+	clear(r.enc[:cap(r.enc)])
+	r.plain = nil
+	r.enc = nil
+	r.aead = nil
+	r.src = nil
+	r.pos = 0
+}
+
+// Close discards any plaintext that has not yet been read.
+func (r *reader) Close() error {
+	r.clearBuffers()
+	return nil
+}
+
 func (r *reader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	for r.pos == len(r.plain) {
 		if r.err != nil {
-			return 0, r.err
+			err := r.err
+			r.clearBuffers()
+			return 0, err
 		}
 		if r.done {
+			r.clearBuffers()
 			return 0, io.EOF
 		}
 		if err := r.next(); err != nil {
 			r.err = err
-			clear(r.plain)
-			r.plain, r.pos = nil, 0
+			r.clearBuffers()
 			return 0, err
 		}
 	}
 	n := copy(p, r.plain[r.pos:])
 	r.pos += n
+	if r.pos == len(r.plain) {
+		// Once the caller has received a full authenticated chunk, no further
+		// operation needs the plaintext retained in the reader's backing array.
+		clear(r.plain)
+		r.plain = r.plain[:0]
+		r.pos = 0
+	}
 	return n, nil
 }
 
