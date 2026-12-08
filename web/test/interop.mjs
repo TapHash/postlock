@@ -155,8 +155,11 @@ for (const [source, path] of seedVectorSources) {
       const sum = globalThis.pqlib.sha256(joinBytes(new TextEncoder().encode(prefix), seed)).slice(0, 4);
       const seedLine = prefix + globalThis.pqlib.base64urlnopad.encode(joinBytes(seed, sum));
       const parsed = await P.parseIdentityText(id.inner + "\n" + seedLine + "\n");
-      assert.deepEqual(parsed.seed, seed, `${source} vector ${index} seed round trip`);
+      const expanded = globalThis.pqlib.ml_kem1024.keygen(seed);
+      assert.deepEqual(parsed.outerSecret, expanded.secretKey, `${source} vector ${index} seed-derived secret key mismatch`);
       assert.deepEqual(parsed.outerPublic, expectedPublicKey, `${source} vector ${index} encapsulation key mismatch`);
+      seed.fill(0);
+      expanded.secretKey.fill(0);
     }
   });
 }
