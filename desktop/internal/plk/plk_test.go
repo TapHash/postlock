@@ -261,11 +261,16 @@ func TestArmor(t *testing.T) {
 
 func FuzzDecrypt(f *testing.F) {
 	id, _ := GenerateKEMIdentity()
-	var buf bytes.Buffer
-	w, _, _ := Encrypt(&buf, id.Recipient())
-	w.Write([]byte("seed"))
-	w.Close()
-	f.Add(buf.Bytes())
+	var keyFile bytes.Buffer
+	keyWriter, _, _ := Encrypt(&keyFile, id.Recipient())
+	keyWriter.Write([]byte("key seed"))
+	keyWriter.Close()
+	var dualFile bytes.Buffer
+	dualWriter, _, _ := EncryptDual(&dualFile, id.Recipient())
+	dualWriter.Write([]byte("dual seed"))
+	dualWriter.Close()
+	f.Add(keyFile.Bytes())
+	f.Add(dualFile.Bytes())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r, err := Decrypt(bytes.NewReader(data), id)
 		if err == nil {
