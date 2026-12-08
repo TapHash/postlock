@@ -42,10 +42,60 @@ async function rejects(promise, code) {
   throw new Error("expected a failure");
 }
 
-const id = await P.parseIdentityText(readFileSync(join(vectors, "identity.txt"), "utf8"));
+const identityText = readFileSync(join(vectors, "identity.txt"), "utf8");
+const id = await P.parseIdentityText(identityText);
 
 await test("same ML-KEM-1024 and X-Wing public key as Go from the same secret key", async () => {
   assert.equal(id.publicKey, readFileSync(join(vectors, "public-key.txt"), "utf8").trim());
+});
+
+await test("ML-KEM seed import is byte-for-byte deterministic in JavaScript", async () => {
+  const again = await P.parseIdentityText(identityText);
+  assert.deepEqual(again.seed, id.seed);
+  assert.deepEqual(again.outerSecret, id.outerSecret);
+  assert.deepEqual(again.outerPublic, id.outerPublic);
+  assert.equal(again.publicKey, id.publicKey);
+  assert.equal(again.text, id.text);
+  assert.deepEqual(P.parsePublicKey(again.publicKey).ek, again.outerPublic);
+
+  const seedLine = id.text.split("\\n").find((line) => line.startsWith("POSTLOCK-SECRET-KEY-1"));
+  assert.ok(seedLine, "serialized identity is missing its ML-KEM seed line");
+  const encoded = globalThis.pqlib.base64urlnopad.decode(seedLine.slice("POSTLOCK-SECRET-KEY-1".length));
+  assert.equal(encoded.length, 68);
+  assert.deepEqual(id.seed, encoded.slice(0, 64));
+});
+
+await test("identity parser rejects every single-bit seed/checksum mutation", async () => {
+  const lines = id.text.trim().split("\\n");
+  const prefix = "POSTLOCK-SECRET-KEY-1";
+  const raw = globalThis.pqlib.base64urlnopad.decode(lines.find((line) => line.startsWith(prefix)).slice(prefix.length));
+  assert.equal(raw.length, 68);
+  for (let i = 0; i < raw.length; i++) {
+    const changed = raw.slice();
+    changed[i] ^= 1;
+    const badLine = prefix + globalThis.pqlib.base64urlnopad.encode(changed);
+    const badText = lines.map((line) => line.startsWith(prefix) ? badLine : line).join("\\n");
+    await rejects(P.parseIdentityText(badText), "bad-key");
+  }
+});
+
+await test("identity parser rejects duplicate and incomplete secret lines", async () => {
+  const lines = id.text.trim().split("\\n");
+  const seedLine = lines.find((line) => line.startsWith("POSTLOCK-SECRET-KEY-1"));
+  const innerLine = lines.find((line) => line.startsWith("AGE-SECRET-KEY-PQ-1"));
+  await rejects(P.parseIdentityText(seedLine), "bad-key");
+  await rejects(P.parseIdentityText(innerLine), "bad-key");
+  await rejects(P.parseIdentityText(lines.join("\\n") + "\\n" + seedLine), "bad-key");
+  await rejects(P.parseIdentityText(lines.join("\\n") + "\\n" + innerLine), "bad-key");
+  await rejects(P.parseIdentityText("# test comment\\r\\n" + lines.join("\\r\\n")), "bad-key");
+});
+
+await test("identity parser accepts CRLF and comments without changing key bytes", async () => {
+  const withComments = "# test identity\\r\\n" + id.text.replaceAll("\\n", "\\r\\n");
+  const reparsed = await P.parseIdentityText(withComments);
+  assert.deepEqual(reparsed.seed, id.seed);
+  assert.deepEqual(reparsed.outerSecret, id.outerSecret);
+  assert.equal(reparsed.publicKey, id.publicKey);
 });
 
 const goDir = join(vectors, "go");
