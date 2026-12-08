@@ -183,7 +183,7 @@
     }
     let seed = null, inner = null;
     try {
-      for (let line of text.split(/\\r?\\n/)) {
+      for (let line of text.split(/\r?\n/)) {
         line = line.trim();
         if (line.startsWith(SECRET_PREFIX)) {
           if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
