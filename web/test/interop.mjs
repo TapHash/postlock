@@ -69,11 +69,19 @@ for (const name of readdirSync(goDir).sort()) {
       return;
     }
     const [mode, size] = name.replace(".plk", "").split("-");
-    const opener = mode === "pw" ? { password: PASSWORD } : { identities: [id] };
+    const opener = mode === "pw" ? { password: PASSWORD }
+      : mode === "dual" ? { password: PASSWORD, identities: [id] }
+      : { identities: [id] };
     const got = await P.unlockBytes(data, opener);
     assert.deepEqual(got, plain(Number(size)));
-    const wrongOpener = mode === "pw" ? { password: "not the password!!" } : { identities: [await P.generateIdentity()] };
-    await rejects(P.unlockBytes(data, wrongOpener), "wrong-secret");
+    if (mode === "dual") {
+      await rejects(P.unlockBytes(data, { password: PASSWORD }), "wrong-secret");
+      await rejects(P.unlockBytes(data, { identities: [id] }), "wrong-secret");
+      await rejects(P.unlockBytes(data, { password: "wrong second factor", identities: [id] }), "wrong-secret");
+    } else {
+      const wrongOpener = mode === "pw" ? { password: "not the password!!" } : { identities: [await P.generateIdentity()] };
+      await rejects(P.unlockBytes(data, wrongOpener), "wrong-secret");
+    }
   });
 }
 
@@ -110,12 +118,16 @@ await test("public key checksum catches damage", async () => {
   assert.equal(P.parsePublicKey("  " + s + "\n").text, s);
 });
 
-await test("browser round trip, both modes", async () => {
+await test("browser key and dual-factor round trips", async () => {
   const other = await P.generateIdentity();
   const data = plain(70000);
-  const k = await P.lockBytes(data, { keys: [P.parsePublicKey(other.publicKey)] });
-  assert.deepEqual(await P.unlockBytes(k, { identities: [other] }), data);
-  await rejects(P.unlockBytes(k, { identities: [id] }), "wrong-secret");
+  const key = await P.lockBytes(data, { keys: [P.parsePublicKey(other.publicKey)] });
+  assert.deepEqual(await P.unlockBytes(key, { identities: [other] }), data);
+  await rejects(P.unlockBytes(key, { identities: [id] }), "wrong-secret");
+  const dual = await P.lockBytes(data, { password: PASSWORD, keys: [P.parsePublicKey(other.publicKey)] });
+  assert.deepEqual(await P.unlockBytes(dual, { password: PASSWORD, identities: [other] }), data);
+  await rejects(P.unlockBytes(dual, { password: PASSWORD }), "wrong-secret");
+  await rejects(P.unlockBytes(dual, { identities: [other] }), "wrong-secret");
 });
 
 if (write) {
@@ -125,6 +137,7 @@ if (write) {
   const me = { keys: [P.parsePublicKey(id.publicKey)] };
   for (const n of [0, 1, 65536, 65537, 196613]) {
     writeFileSync(join(out, `key-${n}.plk`), await P.lockBytes(plain(n), me));
+    writeFileSync(join(out, `dual-${n}.plk`), await P.lockBytes(plain(n), { password: PASSWORD, keys: me.keys }));
   }
   for (const n of [1, 65537]) {
     writeFileSync(join(out, `pw-${n}.plk`), await P.lockBytes(plain(n), { password: PASSWORD }));
