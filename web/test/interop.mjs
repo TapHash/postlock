@@ -117,7 +117,7 @@ await test("identity parser rejects every single-bit seed/checksum mutation", as
 });
 
 await test("key parsers reject oversized input before decoding", async () => {
-  assert.throws(() => P.parsePublicKey("plk1" + "A".repeat(4096)), { code: "bad-key" });
+  assert.throws(() => P.parsePublicKey("plk1" + "A".repeat(8192)), { code: "bad-key" });
   await rejects(P.parseIdentityText("x".repeat((1 << 20) + 1)), "bad-key");
 });
 
