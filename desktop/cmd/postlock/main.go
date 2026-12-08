@@ -367,6 +367,7 @@ func loadKeyFile(path string) (*core.Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(data)
 	pass := ""
 	if core.IdentityFileIsSealed(data) {
 		if pass, err = askSecret("Passphrase for " + filepath.Base(path) + ": "); err != nil {
@@ -424,6 +425,7 @@ func cmdKey(args []string) error {
 		if err != nil {
 			return err
 		}
+		defer clear(data)
 		pass := ""
 		if core.IdentityFileIsSealed(data) {
 			if pass, err = askSecret("Passphrase for " + filepath.Base(args[1]) + ": "); err != nil {
