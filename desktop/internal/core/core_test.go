@@ -333,6 +333,80 @@ func TestKeyRoundTripAndMultipleRecipients(t *testing.T) {
 	}
 }
 
+func TestDualFactorRoundTrip(t *testing.T) {
+	id := newID(t)
+	other := newID(t)
+	plain := []byte("only the key and second-factor password can open this")
+	secret := Secret{Password: testPass, Keys: []*PublicKey{id.PublicKey()}}
+	sealed, err := LockBytes(plain, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, err := InspectReader(bytes.NewReader(sealed)); err != nil || kind != KindDual {
+		t.Fatalf("dual-factor kind: %v, %v", kind, err)
+	}
+	opener := Opener{Password: testPass, Identities: []*Identity{id}}
+	if got, err := UnlockBytes(sealed, opener); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("dual-factor round trip: %v", err)
+	}
+	for name, partial := range map[string]Opener{
+		"password only":  {Password: testPass},
+		"key only":       {Identities: []*Identity{id}},
+		"wrong password": {Password: "a different second-factor password", Identities: []*Identity{id}},
+		"wrong key":      {Password: testPass, Identities: []*Identity{other}},
+	} {
+		if _, err := UnlockBytes(sealed, partial); !errors.Is(err, ErrWrongSecret) {
+			t.Fatalf("%s opened a dual-factor file: %v", name, err)
+		}
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "dual.txt")
+	writeFile(t, src, plain)
+	res, err := LockFile(src, secret, LockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := PlanUnlock([]string{res.Dst})
+	if len(plan.Dual) != 1 || len(plan.Password)+len(plan.Key) != 0 {
+		t.Fatalf("unexpected unlock plan: %+v", plan)
+	}
+	out, err := Unlock(res.Dst, opener, UnlockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(out.Dst); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("file round trip: %v", err)
+	}
+}
+
+func TestDualFactorRequiresInnerScrypt(t *testing.T) {
+	id := newID(t)
+	var sealed bytes.Buffer
+	outer, fileKey, err := plk.EncryptDual(&sealed, id.PublicKey().Outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(fileKey)
+	inner, err := age.Encrypt(outer, id.PublicKey().Inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inner.Write([]byte("inner key only")); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = UnlockBytes(sealed.Bytes(), Opener{Password: testPass, Identities: []*Identity{id}})
+	if err == nil {
+		t.Fatal("dual-factor metadata accepted an inner key-only age layer")
+	}
+}
+
 func TestEmptySecretAndWeakPasswordAreRejected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
