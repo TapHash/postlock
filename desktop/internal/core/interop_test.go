@@ -158,7 +158,7 @@ func TestInteropVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seedData = append(seedData, '\\n')
+		seedData = append(seedData, '\n')
 		if err := os.WriteFile(filepath.Join(dir, "mlkem-seeds.json"), seedData, 0o644); err != nil {
 			t.Fatal(err)
 		}
