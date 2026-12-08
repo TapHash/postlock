@@ -415,6 +415,15 @@ func TestDualFactorInnerHeaderLimit(t *testing.T) {
 	}
 }
 
+func FuzzRequireInnerScrypt(f *testing.F) {
+	f.Add([]byte("age-encryption.org/v1\n-> scrypt c2FsdA 18\n--- bWFj\n"))
+	f.Add([]byte("age-encryption.org/v1\n-> mlkem768x25519 abc\n--- bWFj\n"))
+	f.Add([]byte("age-encryption.org/v1\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = requireInnerScrypt(bytes.NewReader(data))
+	})
+}
+
 func TestEmptySecretAndWeakPasswordAreRejected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
