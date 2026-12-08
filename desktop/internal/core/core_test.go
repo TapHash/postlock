@@ -407,6 +407,14 @@ func TestDualFactorRequiresInnerScrypt(t *testing.T) {
 	}
 }
 
+func TestDualFactorInnerHeaderLimit(t *testing.T) {
+	header := append([]byte("age-encryption.org/v1\n"), bytes.Repeat([]byte("x"), maxInnerAgeHeaderBytes+1)...)
+	header = append(header, '\n')
+	if _, err := requireInnerScrypt(bytes.NewReader(header)); err == nil {
+		t.Fatal("accepted an oversized inner age header line")
+	}
+}
+
 func TestEmptySecretAndWeakPasswordAreRejected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
