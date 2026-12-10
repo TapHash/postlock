@@ -65,12 +65,9 @@ func writeNewExport(path string, data []byte) error {
 		return err
 	}
 	tmpPath := tmp.Name()
-	published := false
 	defer func() {
 		_ = tmp.Close()
-		if !published {
-			_ = os.Remove(tmpPath)
-		}
+		_ = os.Remove(tmpPath)
 	}()
 
 	if err := tmp.Chmod(0o600); err != nil {
@@ -85,17 +82,24 @@ func writeNewExport(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Link(tmpPath, path); err != nil {
-		if errors.Is(err, os.ErrExist) {
+	if err := os.Link(tmpPath, path); err == nil {
+		return nil
+	} else if errors.Is(err, os.ErrExist) {
+		return errors.New("a file with that name already exists; choose a new filename")
+	} else {
+		// Some removable and network filesystems don't support hard links.
+		// Match the core file-commit fallback: check the destination, then
+		// rename the complete same-directory temporary file into place.
+		if _, statErr := os.Lstat(path); statErr == nil {
 			return errors.New("a file with that name already exists; choose a new filename")
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
 		}
-		return err
+		if renameErr := os.Rename(tmpPath, path); renameErr != nil {
+			return renameErr
+		}
+		return nil
 	}
-	published = true
-	if err := os.Remove(tmpPath); err != nil {
-		return err
-	}
-	return nil
 }
 
 func exportRecipientBook(configDir, path string) (int, error) {
