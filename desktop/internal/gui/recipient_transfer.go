@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	recipientBookFormat = "postlock-recipient-address-book"
+	recipientBookFormat  = "postlock-recipient-address-book"
 	recipientBookVersion = 1
 	maxRecipientBookSize = 2 * 1024 * 1024
 )
@@ -56,8 +56,9 @@ func encodeRecipientBook(configDir string) ([]byte, int, error) {
 	return data, len(contacts), nil
 }
 
-// writeNewExport uses a same-directory temporary file and an exclusive hard
-// link to publish a complete export without ever replacing an existing file.
+// writeNewExport writes a same-directory temporary file, then publishes it
+// without replacing an existing file. It falls back to rename on filesystems
+// that do not support hard links.
 func writeNewExport(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".postlock-export-*")
@@ -143,7 +144,7 @@ func parseRecipientImport(data []byte) ([]recipientRecord, error) {
 		}
 		records = book.Recipients
 	} else {
-		for lineNo, line := range strings.Split(string(trimmed), "\n") {
+		for _, line := range strings.Split(string(trimmed), "\n") {
 			line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
@@ -161,7 +162,6 @@ func parseRecipientImport(data []byte) ([]recipientRecord, error) {
 			if len(records) > maxRecipients {
 				return nil, fmt.Errorf("a recipient import can contain at most %d contacts", maxRecipients)
 			}
-			_ = lineNo
 		}
 	}
 	if len(records) == 0 {
