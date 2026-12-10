@@ -477,7 +477,7 @@ func unlockMyKey(n int) (*core.Identity, bool) {
 		if err != nil {
 			return nil, true
 		}
-		data, err := os.ReadFile(path)
+		data, err := readPrivateKeyFile(path)
 		if err != nil {
 			showErr(err)
 			return nil, true
@@ -595,11 +595,14 @@ func createKeyFlow(ks core.KeyStore) bool {
 }
 
 func importKeyFlow(ks core.KeyStore) {
-	path, err := zenity.SelectFile(dialogOptions()...)
+	path, err := zenity.SelectFile(dialogOptions(
+		zenity.FileFilters{{Name: "Postlock private key", Patterns: []string{"*.plk", "*.txt"}, CaseFold: true}},
+		zenity.Width(600),
+	)...)
 	if err != nil {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, err := readPrivateKeyFile(path)
 	if err != nil {
 		showErr(err)
 		return
@@ -630,19 +633,42 @@ func importKeyFlow(ks core.KeyStore) {
 
 func backupFlow(ks core.KeyStore) {
 	home, _ := os.UserHomeDir()
-	dst, err := zenity.SelectFileSave(dialogOptions(zenity.Filename(filepath.Join(home, "postlock-key-backup.plk")), zenity.ConfirmOverwrite())...)
-	if err != nil {
-		return
-	}
-	if err := ks.Backup(dst); err != nil {
-		if errors.Is(err, core.ErrExists) {
-			showErr(errors.New("a file with that name already exists; choose another name"))
+	for {
+		dst, err := zenity.SelectFileSave(dialogOptions(
+			zenity.Filename(filepath.Join(home, "postlock-key-backup.plk")),
+			zenity.FileFilters{{Name: "Encrypted Postlock private-key backup", Patterns: []string{"*.plk"}, CaseFold: true}},
+			zenity.Width(600),
+		)...)
+		if err != nil {
 			return
 		}
-		showErr(err)
+		if err := ks.Backup(dst); err != nil {
+			if errors.Is(err, core.ErrExists) {
+				warn("That file already exists. Choose a new filename; Postlock never overwrites an existing backup.")
+				continue
+			}
+			showErr(err)
+			return
+		}
+		info("Saved your encrypted private-key backup to:\n" + dst + "\n\nKeep it somewhere separate from this computer. It still requires your key passphrase. This backup is private; never send it to a recipient.")
 		return
 	}
-	info("Saved your key backup to:\n" + dst + "\n\nStore it somewhere safe, away from this computer. It still needs your key passphrase.")
+}
+
+const maxPrivateKeyFileBytes = 1 << 20
+
+func readPrivateKeyFile(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("the selected key path is not a regular file")
+	}
+	if fi.Size() < 1 || fi.Size() > maxPrivateKeyFileBytes {
+		return nil, fmt.Errorf("a Postlock private-key file must be between 1 byte and %d KiB", maxPrivateKeyFileBytes/1024)
+	}
+	return os.ReadFile(path)
 }
 
 // ---- progress -------------------------------------------------------------
