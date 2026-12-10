@@ -100,7 +100,6 @@ func commitAutoName(tmp, dst string, auto bool) (string, error) {
 	}
 	return "", fmt.Errorf("%w: too many files named like %s", ErrExists, filepath.Base(dst))
 }
-}
 
 // commitDirAutoName publishes a completed directory without replacing any
 // existing filesystem entry. The platform implementation performs one atomic
