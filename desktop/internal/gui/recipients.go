@@ -261,14 +261,15 @@ func chooseRecipient(ks core.KeyStore) (core.Secret, string, bool) {
 	}
 	const (
 		useSaved = "Choose a saved recipient"
+		useOwn   = "Include my own Postlock key"
 		paste    = "Paste a public key once"
 		add      = "Add and save a recipient"
 	)
-	choices := make([]string, 0, 3)
+	choices := make([]string, 0, 4)
 	if len(contacts) > 0 {
 		choices = append(choices, useSaved)
 	}
-	choices = append(choices, paste, add)
+	choices = append(choices, useOwn, paste, add)
 	choice, err := zenity.List("Choose who can unlock these files.", choices, dialogOptions(
 		zenity.OKLabel("Continue"), zenity.CancelLabel("Back"), zenity.Width(560), zenity.Height(300), zenity.DisallowEmpty())...)
 	if err != nil {
@@ -276,6 +277,16 @@ func chooseRecipient(ks core.KeyStore) (core.Secret, string, bool) {
 	}
 
 	switch choice {
+	case useOwn:
+		if !ks.Exists() && !createKeyFlow(ks) {
+			return core.Secret{}, "", false
+		}
+		key, err := ks.PublicKey()
+		if err != nil {
+			showErr(err)
+			return core.Secret{}, "", false
+		}
+		return core.Secret{Keys: []*core.PublicKey{key}}, "for you", true
 	case useSaved:
 		labels := make([]string, len(contacts))
 		for i, contact := range contacts {
