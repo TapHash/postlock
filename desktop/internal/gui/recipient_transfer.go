@@ -22,8 +22,8 @@ const (
 )
 
 type recipientAddressBook struct {
-	Format     string           `json:"format"`
-	Version    int              `json:"version"`
+	Format     string            `json:"format"`
+	Version    int               `json:"version"`
 	Recipients []recipientRecord `json:"recipients"`
 }
 
