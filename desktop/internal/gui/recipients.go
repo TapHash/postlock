@@ -399,20 +399,32 @@ func recipientMenu() {
 			showErr(err)
 			return
 		}
-		choices := []string{"Add a recipient"}
+		const (
+			addContact    = "Add a recipient"
+			importContact = "Import recipients from a file"
+			exportBook    = "Export recipient address book"
+		)
+		choices := []string{addContact, importContact, exportBook}
 		for _, contact := range contacts {
 			choices = append(choices, recipientLabel(contact))
 		}
 		choice, err := zenity.List(
-			"Saved recipient public keys. These are safe to share; no private keys are stored here.",
+			fmt.Sprintf("Saved recipients: %d of %d. These are public keys only; your private key is stored separately.", len(contacts), maxRecipients),
 			choices,
-			dialogOptions(zenity.OKLabel("Continue"), zenity.CancelLabel("Back"), zenity.Width(580), zenity.Height(420), zenity.DisallowEmpty())...,
+			dialogOptions(zenity.OKLabel("Continue"), zenity.CancelLabel("Back"), zenity.Width(600), zenity.Height(460), zenity.DisallowEmpty())...,
 		)
 		if err != nil {
 			return
 		}
-		if choice == choices[0] {
+		switch choice {
+		case addContact:
 			addRecipientFlow(ks.Dir)
+			continue
+		case importContact:
+			importRecipientFlow(ks.Dir)
+			continue
+		case exportBook:
+			exportRecipientFlow(ks.Dir)
 			continue
 		}
 		var selected *recipientContact
@@ -427,7 +439,7 @@ func recipientMenu() {
 		}
 		action, err := zenity.List(
 			fmt.Sprintf("Manage %s. Removing a saved contact never affects files already locked to this key.", selected.name),
-			[]string{"Show fingerprint", "Show public key", "Remove recipient"},
+			[]string{"Show fingerprint", "Show public key", "Rename contact", "Remove recipient"},
 			dialogOptions(zenity.OKLabel("Continue"), zenity.CancelLabel("Back"), zenity.Width(560), zenity.Height(300), zenity.DisallowEmpty())...,
 		)
 		if err != nil {
@@ -438,6 +450,18 @@ func recipientMenu() {
 			info(fmt.Sprintf("Recipient: %s\n\nSHA-256 public-key fingerprint:\n%s\n\nVerify this fingerprint with the recipient over a separate trusted channel.", selected.name, displayFingerprint(selected.fingerprint)))
 		case "Show public key":
 			zenity.Entry("Public key for "+selected.name+". It is safe to share.", dialogOptions(zenity.EntryText(selected.publicKey), zenity.Width(640))...)
+		case "Rename contact":
+			name, err := zenity.Entry(
+				"Change the local label for "+selected.name+". This does not change the public key.",
+				dialogOptions(zenity.EntryText(selected.name), zenity.Width(560))...,
+			)
+			if err == nil {
+				if err := renameRecipientContact(ks.Dir, selected.publicKey, name); err != nil {
+					showErr(err)
+				} else {
+					info("Updated the saved recipient name.")
+				}
+			}
 		case "Remove recipient":
 			if zenity.Question(
 				fmt.Sprintf("Remove %s from this computer's saved recipients?\n\nThis only removes the local contact. It does not affect the recipient's key or files already locked to it.", selected.name),
