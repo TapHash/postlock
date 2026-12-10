@@ -129,9 +129,9 @@ func TestRecipientTextImport(t *testing.T) {
 func TestRecipientAddressBookRejectsUnsupportedOrInvalidBooks(t *testing.T) {
 	for name, input := range map[string][]byte{
 		"unsupported version": []byte(`{"format":"postlock-recipient-address-book","version":2,"recipients":[]}`),
-		"unknown field":        []byte(`{"format":"postlock-recipient-address-book","version":1,"recipients":[],"private_key":"never"}`),
-		"bad key":              []byte(`{"format":"postlock-recipient-address-book","version":1,"recipients":[{"name":"Alice","public_key":"not-a-key"}]}`),
-		"empty":                []byte("  "),
+		"unknown field":       []byte(`{"format":"postlock-recipient-address-book","version":1,"recipients":[],"private_key":"never"}`),
+		"bad key":             []byte(`{"format":"postlock-recipient-address-book","version":1,"recipients":[{"name":"Alice","public_key":"not-a-key"}]}`),
+		"empty":               []byte("  "),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parseRecipientImport(input); err == nil {
