@@ -82,6 +82,7 @@ const (
 	menuLockFolder = "Lock a folder"
 	menuUnlock     = "Unlock files"
 	menuKey        = "Manage my keys"
+	menuRecipients = "Manage saved recipients"
 	menuInstall    = "Enable right-click actions"
 	menuUninstall  = "Disable right-click actions"
 	menuAbout      = "About Postlock"
@@ -135,7 +136,7 @@ func Run(args []string) int {
 func mainMenu() {
 	firstRun()
 	for {
-		items := []string{menuLockFiles, menuLockFolder, menuUnlock, menuKey}
+		items := []string{menuLockFiles, menuLockFolder, menuUnlock, menuKey, menuRecipients}
 		if integrate.Supported() {
 			if integrate.Installed() {
 				items = append(items, menuUninstall)
@@ -168,6 +169,8 @@ func mainMenu() {
 			}
 		case menuKey:
 			keyMenu()
+		case menuRecipients:
+			recipientMenu()
 		case menuInstall:
 			if err := integrate.Install(); err != nil {
 				showErr(err)
@@ -240,6 +243,9 @@ func lockFlow(paths []string) {
 		if len(skipped) > 0 {
 			info("Those files are already locked. Use \"Unlock\" to open them.")
 		}
+		return
+	}
+	if !confirmBatchSelection("Lock", targets) {
 		return
 	}
 
@@ -320,18 +326,7 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 		}
 		return core.Secret{Password: pass}, "with your password", true
 	case optTheirKey:
-		for {
-			s, err := zenity.Entry("Paste their Postlock public key (it starts with plk1…):", dialogOptions(zenity.Width(600))...)
-			if err != nil {
-				return core.Secret{}, "", false
-			}
-			pk, err := core.ParsePublicKey(s)
-			if err != nil {
-				showErr(err)
-				continue
-			}
-			return core.Secret{Keys: []*core.PublicKey{pk}}, "for " + shortKey(pk.String()), true
-		}
+		return chooseRecipients(ks)
 	default: // my key
 		if !ks.Exists() {
 			if !createKeyFlow(ks) {
@@ -392,6 +387,10 @@ func askNewPassword(prompt string) (string, bool) {
 
 func unlockFlow(paths []string) {
 	plan := core.PlanUnlock(paths)
+	todo := append(append([]string{}, plan.Password...), plan.Key...)
+	if len(todo) > 0 && !confirmBatchSelection("Unlock", todo) {
+		return
+	}
 	var skipped []string
 	for p, e := range plan.Bad {
 		skipped = append(skipped, filepath.Base(p)+": "+e.Error())
@@ -415,7 +414,6 @@ func unlockFlow(paths []string) {
 		opener.Password = p
 	}
 
-	todo := append(append([]string{}, plan.Password...), plan.Key...)
 	if len(todo) == 0 {
 		if len(skipped) > 0 {
 			summarize("Unlocked", "", nil, nil, skipped)
@@ -479,7 +477,7 @@ func unlockMyKey(n int) (*core.Identity, bool) {
 		if err != nil {
 			return nil, true
 		}
-		data, err := os.ReadFile(path)
+		data, err := readPrivateKeyFile(path)
 		if err != nil {
 			showErr(err)
 			return nil, true
@@ -561,7 +559,7 @@ func keyMenu() {
 				showErr(err)
 				continue
 			}
-			zenity.Entry("Your public key. Share it so people can lock files that only you can open. It's safe to share.",
+			zenity.Entry("Your public key. Share it so people can lock files that only you can open. It's safe to share.\n\nSHA-256 public-key fingerprint (verify it with people who send you files):\n"+displayFingerprint(recipientFingerprint(pub.String())),
 				dialogOptions(zenity.EntryText(pub.String()), zenity.Width(640))...)
 		case backup:
 			backupFlow(ks)
@@ -597,11 +595,14 @@ func createKeyFlow(ks core.KeyStore) bool {
 }
 
 func importKeyFlow(ks core.KeyStore) {
-	path, err := zenity.SelectFile(dialogOptions()...)
+	path, err := zenity.SelectFile(dialogOptions(
+		zenity.FileFilters{{Name: "Postlock private key", Patterns: []string{"*.plk", "*.txt"}, CaseFold: true}},
+		zenity.Width(600),
+	)...)
 	if err != nil {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, err := readPrivateKeyFile(path)
 	if err != nil {
 		showErr(err)
 		return
@@ -632,19 +633,42 @@ func importKeyFlow(ks core.KeyStore) {
 
 func backupFlow(ks core.KeyStore) {
 	home, _ := os.UserHomeDir()
-	dst, err := zenity.SelectFileSave(dialogOptions(zenity.Filename(filepath.Join(home, "postlock-key-backup.plk")), zenity.ConfirmOverwrite())...)
-	if err != nil {
-		return
-	}
-	if err := ks.Backup(dst); err != nil {
-		if errors.Is(err, core.ErrExists) {
-			showErr(errors.New("a file with that name already exists; choose another name"))
+	for {
+		dst, err := zenity.SelectFileSave(dialogOptions(
+			zenity.Filename(filepath.Join(home, "postlock-key-backup.plk")),
+			zenity.FileFilters{{Name: "Encrypted Postlock private-key backup", Patterns: []string{"*.plk"}, CaseFold: true}},
+			zenity.Width(600),
+		)...)
+		if err != nil {
 			return
 		}
-		showErr(err)
+		if err := ks.Backup(dst); err != nil {
+			if errors.Is(err, core.ErrExists) {
+				warn("That file already exists. Choose a new filename; Postlock never overwrites an existing backup.")
+				continue
+			}
+			showErr(err)
+			return
+		}
+		info("Saved your encrypted private-key backup to:\n" + dst + "\n\nKeep it somewhere separate from this computer. It still requires your key passphrase. This backup is private; never send it to a recipient.")
 		return
 	}
-	info("Saved your key backup to:\n" + dst + "\n\nStore it somewhere safe, away from this computer. It still needs your key passphrase.")
+}
+
+const maxPrivateKeyFileBytes = 1 << 20
+
+func readPrivateKeyFile(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("the selected key path is not a regular file")
+	}
+	if fi.Size() < 1 || fi.Size() > maxPrivateKeyFileBytes {
+		return nil, fmt.Errorf("a Postlock private-key file must be between 1 byte and %d KiB", maxPrivateKeyFileBytes/1024)
+	}
+	return os.ReadFile(path)
 }
 
 // ---- progress -------------------------------------------------------------
@@ -685,7 +709,7 @@ func runBatch(verb string, paths []string, fn op) ([]core.Result, []failure) {
 					return
 				default:
 				}
-				dlg.Text(fmt.Sprintf("%s %d of %d: %s", verb, i+1, len(paths), filepath.Base(p)))
+				dlg.Text(fmt.Sprintf("%s item %d of %d\n%s", verb, i+1, len(paths), filepath.Base(p)))
 			}
 			last := time.Time{}
 			progress := func(d, t int64) {
