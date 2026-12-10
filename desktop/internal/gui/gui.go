@@ -82,6 +82,7 @@ const (
 	menuLockFolder = "Lock a folder"
 	menuUnlock     = "Unlock files"
 	menuKey        = "Manage my keys"
+	menuRecipients = "Manage saved recipients"
 	menuInstall    = "Enable right-click actions"
 	menuUninstall  = "Disable right-click actions"
 	menuAbout      = "About Postlock"
@@ -135,7 +136,7 @@ func Run(args []string) int {
 func mainMenu() {
 	firstRun()
 	for {
-		items := []string{menuLockFiles, menuLockFolder, menuUnlock, menuKey}
+		items := []string{menuLockFiles, menuLockFolder, menuUnlock, menuKey, menuRecipients}
 		if integrate.Supported() {
 			if integrate.Installed() {
 				items = append(items, menuUninstall)
@@ -168,6 +169,8 @@ func mainMenu() {
 			}
 		case menuKey:
 			keyMenu()
+		case menuRecipients:
+			recipientMenu()
 		case menuInstall:
 			if err := integrate.Install(); err != nil {
 				showErr(err)
@@ -240,6 +243,9 @@ func lockFlow(paths []string) {
 		if len(skipped) > 0 {
 			info("Those files are already locked. Use \"Unlock\" to open them.")
 		}
+		return
+	}
+	if !confirmBatchSelection("Lock", targets) {
 		return
 	}
 
@@ -320,18 +326,7 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 		}
 		return core.Secret{Password: pass}, "with your password", true
 	case optTheirKey:
-		for {
-			s, err := zenity.Entry("Paste their Postlock public key (it starts with plk1…):", dialogOptions(zenity.Width(600))...)
-			if err != nil {
-				return core.Secret{}, "", false
-			}
-			pk, err := core.ParsePublicKey(s)
-			if err != nil {
-				showErr(err)
-				continue
-			}
-			return core.Secret{Keys: []*core.PublicKey{pk}}, "for " + shortKey(pk.String()), true
-		}
+		return chooseRecipient(ks)
 	default: // my key
 		if !ks.Exists() {
 			if !createKeyFlow(ks) {
@@ -392,6 +387,10 @@ func askNewPassword(prompt string) (string, bool) {
 
 func unlockFlow(paths []string) {
 	plan := core.PlanUnlock(paths)
+	todo := append(append([]string{}, plan.Password...), plan.Key...)
+	if len(todo) > 0 && !confirmBatchSelection("Unlock", todo) {
+		return
+	}
 	var skipped []string
 	for p, e := range plan.Bad {
 		skipped = append(skipped, filepath.Base(p)+": "+e.Error())
@@ -415,7 +414,6 @@ func unlockFlow(paths []string) {
 		opener.Password = p
 	}
 
-	todo := append(append([]string{}, plan.Password...), plan.Key...)
 	if len(todo) == 0 {
 		if len(skipped) > 0 {
 			summarize("Unlocked", "", nil, nil, skipped)
@@ -561,7 +559,7 @@ func keyMenu() {
 				showErr(err)
 				continue
 			}
-			zenity.Entry("Your public key. Share it so people can lock files that only you can open. It's safe to share.",
+			zenity.Entry("Your public key. Share it so people can lock files that only you can open. It's safe to share.\n\nSHA-256 public-key fingerprint (verify it with people who send you files):\n"+displayFingerprint(recipientFingerprint(pub.String())),
 				dialogOptions(zenity.EntryText(pub.String()), zenity.Width(640))...)
 		case backup:
 			backupFlow(ks)
@@ -685,7 +683,7 @@ func runBatch(verb string, paths []string, fn op) ([]core.Result, []failure) {
 					return
 				default:
 				}
-				dlg.Text(fmt.Sprintf("%s %d of %d: %s", verb, i+1, len(paths), filepath.Base(p)))
+				dlg.Text(fmt.Sprintf("%s item %d of %d\n%s", verb, i+1, len(paths), filepath.Base(p)))
 			}
 			last := time.Time{}
 			progress := func(d, t int64) {
