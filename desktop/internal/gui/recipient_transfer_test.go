@@ -37,6 +37,21 @@ func TestRecipientAddressBookImportExportRoundTrip(t *testing.T) {
 	if count != len(records) {
 		t.Fatalf("exported %d contacts, want %d", count, len(records))
 	}
+	exportPath := filepath.Join(t.TempDir(), "postlock-recipients.json")
+	written, err := exportRecipientBook(sourceDir, exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written != len(records) {
+		t.Fatalf("wrote %d contacts, want %d", written, len(records))
+	}
+	exported, err := os.ReadFile(exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(exported) != string(data) {
+		t.Fatal("saved export differs from the encoded recipient address book")
+	}
 	parsed, err := parseRecipientImport(data)
 	if err != nil {
 		t.Fatal(err)
