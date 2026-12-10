@@ -329,6 +329,53 @@ func chooseRecipient(ks core.KeyStore) (core.Secret, string, bool) {
 	return core.Secret{}, "", false
 }
 
+func chooseRecipients(ks core.KeyStore) (core.Secret, string, bool) {
+	const maxFileRecipients = 16
+	var selected []*core.PublicKey
+	seen := make(map[string]bool)
+	for {
+		one, _, ok := chooseRecipient(ks)
+		if !ok {
+			// Going back while adding another key keeps recipients already chosen.
+			if len(selected) > 0 {
+				break
+			}
+			return core.Secret{}, "", false
+		}
+		if len(one.Keys) != 1 {
+			return core.Secret{}, "", false
+		}
+		key := one.Keys[0]
+		fingerprint := key.String()
+		if seen[fingerprint] {
+			warn("That recipient is already selected.")
+			continue
+		}
+		seen[fingerprint] = true
+		selected = append(selected, key)
+		if len(selected) == maxFileRecipients {
+			break
+		}
+		err := zenity.Question(
+			fmt.Sprintf("Add another recipient?\n\n%d of %d recipients selected. Each recipient will be able to unlock the same files.", len(selected), maxFileRecipients),
+			dialogOptions(zenity.OKLabel("Add another"), zenity.ExtraButton("Use selected"), zenity.CancelLabel("Cancel"), zenity.Width(580))...,
+		)
+		if errors.Is(err, zenity.ErrExtraButton) {
+			break
+		}
+		if err != nil {
+			return core.Secret{}, "", false
+		}
+	}
+	if len(selected) == 0 {
+		return core.Secret{}, "", false
+	}
+	if len(selected) == 1 {
+		return core.Secret{Keys: selected}, "for one recipient", true
+	}
+	return core.Secret{Keys: selected}, fmt.Sprintf("for %d recipients", len(selected)), true
+}
+
 func recipientMenu() {
 	ks, err := core.DefaultKeyStore()
 	if err != nil {
