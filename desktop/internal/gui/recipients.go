@@ -424,10 +424,14 @@ func confirmBatchSelection(action string, paths []string) bool {
 		fmt.Fprintf(&b, ", %d item(s) that may be skipped", other)
 	}
 	if total > 0 {
-		fmt.Fprintf(&b, "\nCombined file size: %s", formatSelectionBytes(total))
+		if folders > 0 {
+			fmt.Fprintf(&b, "\nKnown top-level file size: %s (folder contents not counted)", formatSelectionBytes(total))
+		} else {
+			fmt.Fprintf(&b, "\nCombined file size: %s", formatSelectionBytes(total))
+		}
 	}
 	if folders > 0 {
-		b.WriteString("\nFolder contents will be included.")
+		b.WriteString("\nFolder contents will be included; their sizes aren't included in this estimate.")
 	}
 	b.WriteString("\n\nItems:\n")
 	for i, path := range paths {
