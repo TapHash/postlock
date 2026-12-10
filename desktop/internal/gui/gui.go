@@ -326,7 +326,7 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 		}
 		return core.Secret{Password: pass}, "with your password", true
 	case optTheirKey:
-		return chooseRecipient(ks)
+		return chooseRecipients(ks)
 	default: // my key
 		if !ks.Exists() {
 			if !createKeyFlow(ks) {
