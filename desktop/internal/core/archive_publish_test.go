@@ -3,6 +3,7 @@ package core
 import (
 	"archive/tar"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -87,6 +88,102 @@ func TestCommitDirAutoNameRetriesWithoutClobbering(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(got, "payload.txt")); err != nil || string(data) != "new plaintext" {
 		t.Fatalf("published directory missing payload: %q, %v", data, err)
+	}
+}
+
+func TestConcurrentCommitDirAutoNameNeverOverwrites(t *testing.T) {
+	base := t.TempDir()
+	dst := filepath.Join(base, "shared")
+	const contenders = 2
+	from := make([]string, contenders)
+	for i := range from {
+		from[i] = filepath.Join(base, fmt.Sprintf("staged-%d", i))
+		if err := os.Mkdir(from[i], 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(from[i], "owner.txt"), []byte(fmt.Sprintf("staged-%d", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start := make(chan struct{})
+	type result struct {
+		path string
+		err  error
+	}
+	results := make(chan result, contenders)
+	for i := range from {
+		go func(source string) {
+			<-start
+			path, err := commitDirAutoName(source, dst)
+			results <- result{path: path, err: err}
+		}(from[i])
+	}
+	close(start)
+
+	seen := make(map[string]bool, contenders)
+	for range contenders {
+		got := <-results
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if seen[got.path] {
+			t.Fatalf("two commits published to the same path %q", got.path)
+		}
+		seen[got.path] = true
+	}
+	if len(seen) != contenders {
+		t.Fatalf("published %d directories, want %d", len(seen), contenders)
+	}
+	for i := range from {
+		data, err := os.ReadFile(filepath.Join(from[i], "owner.txt"))
+		if err == nil {
+			t.Fatalf("staging directory %q was not moved (contains %q)", from[i], data)
+		}
+	}
+	for path := range seen {
+		if _, err := os.Stat(filepath.Join(path, "owner.txt")); err != nil {
+			t.Fatalf("published directory %q is incomplete: %v", path, err)
+		}
+	}
+}
+
+func TestRenameDirNoReplaceDoesNotReplaceSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows symlink creation may require elevated privileges")
+	}
+	base := t.TempDir()
+	from := filepath.Join(base, "staged")
+	dst := filepath.Join(base, "destination")
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(from, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "payload.txt"), []byte("new plaintext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dst); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := renameDirNoReplace(from, dst); !errors.Is(err, ErrExists) {
+		t.Fatalf("renameDirNoReplace error = %v, want ErrExists", err)
+	}
+	after, err := os.Lstat(dst)
+	if err != nil {
+		t.Fatalf("destination symlink disappeared: %v", err)
+	}
+	if !os.SameFile(before, after) || after.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("existing destination symlink was replaced or followed")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "payload.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("wrote through destination symlink: %v", err)
 	}
 }
 
