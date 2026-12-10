@@ -112,6 +112,18 @@ postlock install                         # right-click menu (Windows, Linux)
 
 On Windows, `postlock.exe` is the windowed app and `postlock-cli.exe` the command line.
 
+### Desktop keys and recipients
+
+The desktop app has separate menus for **Manage my keys** and **Manage saved recipients**.
+The recipient address book stores public keys only, with local contact names and SHA-256
+fingerprints. You can add, rename, verify, remove, import and export contacts. Import accepts
+a Postlock JSON address-book export or a plain-text list of `plk1…` public keys. A batch can
+be locked for up to 16 recipients, including your own key.
+
+Your private key is separate. Its backup remains passphrase-protected and is never included
+in a recipient address-book export. See [docs/RECIPIENTS.md](docs/RECIPIENTS.md) for the
+import format and key-handling guidance.
+
 ## License
 
 MIT. Postlock builds on age by Filippo Valsorda and the age authors (BSD-3-Clause), the Go
