@@ -62,8 +62,8 @@ func discard(f *os.File) {
 }
 
 // commitNoClobber moves tmp to dst without ever overwriting an existing file.
-// It prefers a hard link (atomic "create if not exists") and falls back to a
-// checked rename on filesystems without hard links (FAT/exFAT).
+// The hard link is an atomic "create if not exists". If the filesystem does not
+// support that operation, fail closed instead of falling back to a racy rename.
 func commitNoClobber(tmp, dst string) error {
 	err := os.Link(tmp, dst)
 	if err == nil {
@@ -79,11 +79,7 @@ func commitNoClobber(tmp, dst string) error {
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return statErr
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return err
-	}
-	syncDir(filepath.Dir(dst))
-	return nil
+	return fmt.Errorf("cannot safely commit output without hard-link support: %w", err)
 }
 
 // commitAutoName commits tmp to dst, or to "name (1).ext", "name (2).ext", …
@@ -104,6 +100,37 @@ func commitAutoName(tmp, dst string, auto bool) (string, error) {
 	}
 	return "", fmt.Errorf("%w: too many files named like %s", ErrExists, filepath.Base(dst))
 }
+}
+
+// commitDirAutoName publishes a completed directory without replacing any
+// existing filesystem entry. The platform implementation performs one atomic
+// no-replace rename per candidate; no Lstat-then-Rename check is used.
+func commitDirAutoName(from, dst string) (string, error) {
+	for n := 0; n < 1000; n++ {
+		candidate := dst
+		if n > 0 {
+			candidate = fmt.Sprintf("%s (%d)", dst, n)
+		}
+		if err := renameDirNoReplace(from, candidate); err == nil {
+			return candidate, nil
+		} else if !errors.Is(err, ErrExists) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%w: too many folders named like %s", ErrExists, filepath.Base(dst))
+}
+
+// wrapDirRenameError normalizes platform-specific already-exists errors so
+// callers can retry with another name while retaining useful path context.
+func wrapDirRenameError(old, new string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		err = ErrExists
+	}
+	return &os.LinkError{Op: "rename", Old: old, New: new, Err: err}
+}
 
 // numbered turns "report.pdf.plk" into "report (n).pdf.plk" and
 // "photos.tar.plk" into "photos (n).tar.plk", so the inner extension survives.
@@ -119,22 +146,6 @@ func numbered(name string, n int) string {
 	}
 	stem := strings.TrimSuffix(name, ext)
 	return fmt.Sprintf("%s (%d)%s%s", stem, n, ext, suffix)
-}
-
-// freeDirName returns dst, or "dst (n)" if it is taken.
-func freeDirName(dst string) (string, error) {
-	for n := 0; n < 1000; n++ {
-		candidate := dst
-		if n > 0 {
-			candidate = fmt.Sprintf("%s (%d)", dst, n)
-		}
-		if _, err := os.Lstat(candidate); errors.Is(err, fs.ErrNotExist) {
-			return candidate, nil
-		} else if err != nil {
-			return "", err
-		}
-	}
-	return "", fmt.Errorf("%w: too many folders named like %s", ErrExists, filepath.Base(dst))
 }
 
 // syncDir flushes directory metadata so a committed rename survives a crash.
