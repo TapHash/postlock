@@ -62,8 +62,10 @@ func (w *writer) Write(p []byte) (int, error) {
 		// (which carries the "last" flag) is never written early.
 		if len(w.buf) == ChunkSize {
 			if err := w.flush(false); err != nil {
+				consumed := total - len(p)
 				w.err = err
-				return 0, err
+				w.clearBuffers()
+				return consumed, err
 			}
 		}
 		n := copy(w.buf[len(w.buf):ChunkSize], p)
@@ -73,15 +75,48 @@ func (w *writer) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+// clearBuffers removes buffered plaintext and releases references to the
+// chunk buffers. It is called on successful close and every write failure.
+func (w *writer) clearBuffers() {
+	clear(w.buf[:cap(w.buf)])
+	clear(w.out[:cap(w.out)])
+	w.buf = nil
+	w.out = nil
+	w.aead = nil
+	w.dst = nil
+}
+
+// writeFull handles legal short writes and rejects a writer that makes no
+// progress, so a partially written encrypted chunk is never treated as done.
+func writeFull(dst io.Writer, p []byte) error {
+	for len(p) > 0 {
+		n, err := dst.Write(p)
+		if n < 0 || n > len(p) {
+			return errors.New("plk: destination returned an invalid write count")
+		}
+		p = p[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
 func (w *writer) flush(last bool) error {
 	n := w.n
 	if last {
 		n.setLast()
 	}
 	w.out = w.aead.Seal(w.out[:0], n[:], w.buf, nil)
-	if _, err := w.dst.Write(w.out); err != nil {
+	if err := writeFull(w.dst, w.out); err != nil {
+		clear(w.buf)
+		w.buf = w.buf[:0]
 		return err
 	}
+	clear(w.buf)
 	w.buf = w.buf[:0]
 	return w.n.increment()
 }
@@ -89,6 +124,7 @@ func (w *writer) flush(last bool) error {
 // Close writes the final chunk. It doesn't close the underlying writer.
 func (w *writer) Close() error {
 	if w.err != nil {
+		w.clearBuffers()
 		return w.err
 	}
 	if w.close {
@@ -96,7 +132,10 @@ func (w *writer) Close() error {
 	}
 	w.close = true
 	err := w.flush(true)
-	clear(w.buf[:cap(w.buf)])
+	w.clearBuffers()
+	if err != nil {
+		w.err = err
+	}
 	return err
 }
 
@@ -118,23 +157,54 @@ func newReader(src io.Reader, key []byte) *reader {
 	return &reader{src: src, aead: a, enc: make([]byte, encChunk+1), first: true}
 }
 
+func (r *reader) clearBuffers() {
+	clear(r.plain[:cap(r.plain)])
+	clear(r.enc[:cap(r.enc)])
+	r.plain = nil
+	r.enc = nil
+	r.aead = nil
+	r.src = nil
+	r.pos = 0
+}
+
+// Close discards any plaintext that has not yet been read.
+func (r *reader) Close() error {
+	if !r.done && r.err == nil {
+		r.err = io.ErrClosedPipe
+	}
+	r.clearBuffers()
+	return nil
+}
+
 func (r *reader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	for r.pos == len(r.plain) {
 		if r.err != nil {
-			return 0, r.err
+			err := r.err
+			r.clearBuffers()
+			return 0, err
 		}
 		if r.done {
+			r.clearBuffers()
 			return 0, io.EOF
 		}
 		if err := r.next(); err != nil {
 			r.err = err
-			clear(r.plain)
-			r.plain, r.pos = nil, 0
+			r.clearBuffers()
 			return 0, err
 		}
 	}
 	n := copy(p, r.plain[r.pos:])
 	r.pos += n
+	if r.pos == len(r.plain) {
+		// Once the caller has received a full authenticated chunk, no further
+		// operation needs the plaintext retained in the reader's backing array.
+		clear(r.plain)
+		r.plain = r.plain[:0]
+		r.pos = 0
+	}
 	return n, nil
 }
 

@@ -22,6 +22,8 @@
   const EK = 1568, CT = 1568, SEED = 64;
   const CHUNK = 64 * 1024, TAG = 16, ENC_CHUNK = CHUNK + TAG;
   const MAX_RECIPIENTS = 16;
+  const MAX_PUBLIC_KEY_TEXT_BYTES = 8192;
+  const MAX_IDENTITY_TEXT_BYTES = 1 << 20;
   const ARGON = { m: 256 * 1024, t: 3, p: 4 };
   const ARGON_LIMITS = { m: ARGON.m, t: ARGON.t, p: ARGON.p };
   const PUB_PREFIX = "plk1", SECRET_PREFIX = "POSTLOCK-SECRET-KEY-1";
@@ -127,15 +129,34 @@
   // A Postlock key = ML-KEM-1024 (outer) + X-Wing age key (inner).
   async function generateIdentity() {
     const seed = random(SEED);
-    const inner = await L.generateHybridIdentity();
-    return identityFromParts(seed, inner);
+    try {
+      const inner = await L.generateHybridIdentity();
+      return await identityFromParts(seed, inner);
+    } catch (err) {
+      // identityFromParts also clears the seed on all of its paths; this
+      // catch covers failures while generating the independent inner key.
+      seed.fill(0);
+      throw err;
+    }
   }
 
   async function identityFromParts(seed, inner) {
-    const { publicKey, secretKey } = L.ml_kem1024.keygen(seed);
-    const innerPub = await L.identityToRecipient(inner);
-    const text = inner + "\n" + SECRET_PREFIX + L.base64urlnopad.encode(concat(seed, checksum(SECRET_PREFIX, seed))) + "\n";
-    return { text, seed, outerSecret: secretKey, outerPublic: publicKey, inner, innerPub, publicKey: encodePublicKey(publicKey, innerPub) };
+    try {
+      const { publicKey, secretKey } = L.ml_kem1024.keygen(seed);
+      const innerPub = await L.identityToRecipient(inner);
+      const text = inner + "\n" + SECRET_PREFIX + L.base64urlnopad.encode(concat(seed, checksum(SECRET_PREFIX, seed))) + "\n";
+      return { text, outerSecret: secretKey, outerPublic: publicKey, inner, innerPub, publicKey: encodePublicKey(publicKey, innerPub) };
+    } finally {
+      // The expanded private key is retained; the original seed is no longer needed.
+      seed.fill(0);
+    }
+  }
+
+  function wipeIdentity(identity) {
+    if (!identity) return;
+    if (identity.outerSecret instanceof Uint8Array) identity.outerSecret.fill(0);
+    identity.inner = "";
+    identity.text = "";
   }
 
   function encodePublicKey(ek, innerPub) {
@@ -145,6 +166,7 @@
 
   function parsePublicKey(s) {
     s = String(s).trim();
+    if (te.encode(s).length > MAX_PUBLIC_KEY_TEXT_BYTES) throw new PostlockError("bad-key", "That public key is too large.");
     if (s.startsWith("age1")) throw new PostlockError("bad-key", "That’s an age key, not a Postlock key. Ask for their plk1… public key.");
     if (s.startsWith("ssh-")) throw new PostlockError("bad-key", "SSH keys aren’t post-quantum. Ask for a plk1… public key.");
     if (s.startsWith(SECRET_PREFIX) || s.startsWith("AGE-SECRET-KEY")) throw new PostlockError("bad-key", "That’s a private key! Never share it. Use a public key (plk1…) instead.");
@@ -162,29 +184,39 @@
   }
 
   async function parseIdentityText(text) {
-    let seed = null, inner = null;
-    for (let line of String(text).split(/\r?\n/)) {
-      line = line.trim();
-      if (line.startsWith(SECRET_PREFIX)) {
-        if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
-        let raw;
-        try { raw = L.base64urlnopad.decode(line.slice(SECRET_PREFIX.length)); } catch { raw = null; }
-        if (!raw || raw.length !== SEED + 4 || !equal(raw.subarray(SEED), checksum(SECRET_PREFIX, raw.subarray(0, SEED)))) {
-          throw new PostlockError("bad-key", "The key file is damaged.");
-        }
-        seed = raw.slice(0, SEED);
-      } else if (line.startsWith("AGE-SECRET-KEY-PQ-1")) {
-        if (inner) throw new PostlockError("bad-key", "The key file contains more than one key.");
-        inner = line;
-      } else if (line.startsWith("AGE-SECRET-KEY-1")) {
-        throw new PostlockError("bad-key", "That’s a classic age key, not a Postlock key.");
-      }
+    text = String(text);
+    if (text.length > MAX_IDENTITY_TEXT_BYTES || te.encode(text).length > MAX_IDENTITY_TEXT_BYTES) {
+      throw new PostlockError("bad-key", "The key file is too large.");
     }
-    if (!seed || !inner) throw new PostlockError("bad-key", "No Postlock key found. A key file has both a POSTLOCK-SECRET-KEY-1 and an AGE-SECRET-KEY-PQ-1 line.");
+    let seed = null, inner = null;
     try {
-      return await identityFromParts(seed, inner);
-    } catch {
-      throw new PostlockError("bad-key", "The key file is damaged.");
+      for (let line of text.split(/\r?\n/)) {
+        line = line.trim();
+        if (line.startsWith(SECRET_PREFIX)) {
+          if (seed) throw new PostlockError("bad-key", "The key file contains more than one key.");
+          let raw;
+          try { raw = L.base64urlnopad.decode(line.slice(SECRET_PREFIX.length)); } catch { raw = null; }
+          if (!raw || raw.length !== SEED + 4 || !equal(raw.subarray(SEED), checksum(SECRET_PREFIX, raw.subarray(0, SEED)))) {
+            if (raw) raw.fill(0);
+            throw new PostlockError("bad-key", "The key file is damaged.");
+          }
+          seed = raw.slice(0, SEED);
+          raw.fill(0);
+        } else if (line.startsWith("AGE-SECRET-KEY-PQ-1")) {
+          if (inner) throw new PostlockError("bad-key", "The key file contains more than one key.");
+          inner = line;
+        } else if (line.startsWith("AGE-SECRET-KEY-1")) {
+          throw new PostlockError("bad-key", "That’s a classic age key, not a Postlock key.");
+        }
+      }
+      if (!seed || !inner) throw new PostlockError("bad-key", "No Postlock key found. A key file has both a POSTLOCK-SECRET-KEY-1 and an AGE-SECRET-KEY-PQ-1 line.");
+      try {
+        return await identityFromParts(seed, inner);
+      } catch {
+        throw new PostlockError("bad-key", "The key file is damaged.");
+      }
+    } finally {
+      if (seed) seed.fill(0);
     }
   }
 
@@ -199,37 +231,51 @@
   }
 
   async function headerMac(fileKey, raw) {
-    return L.hmac(L.sha512, hkdf(fileKey, undefined, "postlock/v1 header"), raw).subarray(0, MAC);
+    const key = hkdf(fileKey, undefined, "postlock/v1 header");
+    try {
+      return L.hmac(L.sha512, key, raw).subarray(0, MAC);
+    } finally {
+      key.fill(0);
+    }
   }
 
   // Builds the outer header; returns { header, payloadKey }.
   async function buildHeader(secret) {
     const fileKey = random(FILE_KEY);
-    let raw;
-    if (secret.keys && secret.keys.length) {
-      const kind = secret.password != null ? KIND_DUAL : KIND_KEYS;
-      const p = prefix(kind, new Uint8Array([secret.keys.length]));
-      const parts = [p];
-      for (const k of secret.keys) {
-        const { cipherText, sharedSecret } = L.ml_kem1024.encapsulate(k.ek);
-        const kek = hkdf(sharedSecret, undefined, "postlock/v1 mlkem1024");
-        sharedSecret.fill(0);
-        parts.push(cipherText, await seal(kek, ZERO_NONCE, fileKey, concat(p, cipherText)));
-        kek.fill(0);
+    try {
+      let raw;
+      if (secret.keys && secret.keys.length) {
+        const kind = secret.password != null ? KIND_DUAL : KIND_KEYS;
+        const p = prefix(kind, new Uint8Array([secret.keys.length]));
+        const parts = [p];
+        for (const k of secret.keys) {
+          const { cipherText, sharedSecret } = L.ml_kem1024.encapsulate(k.ek);
+          const kek = hkdf(sharedSecret, undefined, "postlock/v1 mlkem1024");
+          sharedSecret.fill(0);
+          try {
+            parts.push(cipherText, await seal(kek, ZERO_NONCE, fileKey, concat(p, cipherText)));
+          } finally {
+            kek.fill(0);
+          }
+        }
+        raw = concat(...parts);
+      } else {
+        const salt = random(SALT);
+        const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
+        const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
+        try {
+          raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
+        } finally {
+          kek.fill(0);
+        }
       }
-      raw = concat(...parts);
-    } else {
       const salt = random(SALT);
-      const p = prefix(KIND_PASSWORD, concat(u32be(ARGON.m), new Uint8Array([ARGON.t, ARGON.p]), salt));
-      const kek = await argon(secret.password, salt, ARGON.m, ARGON.t, ARGON.p);
-      raw = concat(p, await seal(kek, ZERO_NONCE, fileKey, p));
-      kek.fill(0);
+      const header = concat(raw, await headerMac(fileKey, raw), salt);
+      const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
+      return { header, payloadKey };
+    } finally {
+      fileKey.fill(0);
     }
-    const salt = random(SALT);
-    const header = concat(raw, await headerMac(fileKey, raw), salt);
-    const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
-    fileKey.fill(0);
-    return { header, payloadKey };
   }
 
   // Returns the total header length (including MAC and payload salt) from
@@ -287,10 +333,12 @@
       }
     }
     if (!fileKey) throw wrong();
-    if (!equal(await headerMac(fileKey, raw), mac)) throw damaged("This file’s header was changed after it was locked.");
-    const payloadKey = hkdf(fileKey, salt, "postlock/v1 payload");
-    fileKey.fill(0);
-    return payloadKey;
+    try {
+      if (!equal(await headerMac(fileKey, raw), mac)) throw damaged("This file’s header was changed after it was locked.");
+      return hkdf(fileKey, salt, "postlock/v1 payload");
+    } finally {
+      fileKey.fill(0);
+    }
   }
 
   // --------------------------------------------------------------- payload
@@ -305,29 +353,42 @@
 
   // Encrypts a stream of age bytes into STREAM chunks.
   function encryptStream(payloadKey) {
-    let keyP = aes(payloadKey, "encrypt");
-    let buf = new Uint8Array(CHUNK), len = 0, counter = 0;
+    const keyP = aes(payloadKey, "encrypt");
+    const buf = new Uint8Array(CHUNK);
+    let len = 0, counter = 0;
+    const clear = () => {
+      buf.fill(0);
+      payloadKey.fill(0);
+      len = 0;
+    };
     const sealChunk = async (data, last) => {
       const k = await keyP;
-      const out = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonceFor(counter++, last), tagLength: 128 }, k, data));
-      return out;
+      return new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonceFor(counter++, last), tagLength: 128 }, k, data));
     };
-    return new TransformStream({
+    const stream = new TransformStream({
       async transform(chunk, ctl) {
-        let off = 0;
-        while (off < chunk.length) {
-          if (len === CHUNK) { ctl.enqueue(await sealChunk(buf, false)); len = 0; }
-          const n = Math.min(CHUNK - len, chunk.length - off);
-          buf.set(chunk.subarray(off, off + n), len);
-          len += n; off += n;
+        try {
+          let off = 0;
+          while (off < chunk.length) {
+            if (len === CHUNK) { ctl.enqueue(await sealChunk(buf, false)); len = 0; }
+            const n = Math.min(CHUNK - len, chunk.length - off);
+            buf.set(chunk.subarray(off, off + n), len);
+            len += n; off += n;
+          }
+        } catch (err) {
+          clear();
+          throw err;
         }
       },
       async flush(ctl) {
-        ctl.enqueue(await sealChunk(buf.subarray(0, len), true));
-        buf.fill(0);
-        payloadKey.fill(0);
+        try {
+          ctl.enqueue(await sealChunk(buf.subarray(0, len), true));
+        } finally {
+          clear();
+        }
       },
     });
+    return { stream, clear };
   }
 
   // Decrypts STREAM chunks. Holds back each chunk until it knows whether
@@ -383,10 +444,18 @@
   async function lockBlob(blob, secret) {
     checkSecret(secret);
     const { header, payloadKey } = await buildHeader(secret);
-    const inner = await innerEncrypter(secret).encrypt(blob.stream());
-    const outer = inner.pipeThrough(encryptStream(payloadKey));
-    const body = await new Response(outer).blob();
-    return new Blob([header, body], { type: "application/octet-stream" });
+    let encryptor;
+    try {
+      const inner = await innerEncrypter(secret).encrypt(blob.stream());
+      encryptor = encryptStream(payloadKey);
+      const outer = inner.pipeThrough(encryptor.stream);
+      const body = await new Response(outer).blob();
+      return new Blob([header, body], { type: "application/octet-stream" });
+    } catch (err) {
+      if (encryptor) encryptor.clear();
+      payloadKey.fill(0);
+      throw err;
+    }
   }
 
   async function lockBytes(bytes, secret) {
@@ -473,7 +542,13 @@
 
   async function sealIdentity(identity, passphrase) {
     const plain = `# Postlock key: two independent post-quantum key pairs. Keep it secret.\n# created: ${new Date().toISOString().replace(/\.\d+Z$/, "Z")}\n# public key: ${identity.publicKey}\n${identity.text}`;
-    return armor(await lockBytes(te.encode(plain), { password: passphrase }));
+    const bytes = te.encode(plain);
+    try {
+      return armor(await lockBytes(bytes, { password: passphrase }));
+    } finally {
+      bytes.fill(0);
+      identity.text = "";
+    }
   }
 
   // Returns { sealed: boolean } for a key file's bytes.
@@ -489,17 +564,19 @@
       let plain;
       try {
         plain = await unlockBytes(new Uint8Array(await blob.arrayBuffer()), { password: passphrase });
+        return await parseIdentityText(td.decode(plain));
       } catch (err) {
         if (err.code === "wrong-secret") throw new PostlockError("wrong-secret", "Wrong passphrase for the key file.");
         throw err;
+      } finally {
+        if (plain) plain.fill(0);
       }
-      return parseIdentityText(td.decode(plain));
     }
     return parseIdentityText(td.decode(bytes));
   }
 
   globalThis.Postlock = Object.freeze({
-    PostlockError, generateIdentity, parsePublicKey, parseIdentityText,
+    PostlockError, generateIdentity, wipeIdentity, parsePublicKey, parseIdentityText,
     lockBlob, lockBytes, unlockBlob, unlockBytes, inspectBlob,
     armor, unarmor, isArmored, sealIdentity, loadIdentity, keyFileInfo,
     ARGON,

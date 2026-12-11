@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,7 +171,7 @@ func cmdLock(args []string) error {
 		secret.Keys = append(secret.Keys, pk)
 	}
 	for _, f := range append(flags["R"], flags["to-file"]...) {
-		data, err := os.ReadFile(f)
+		data, err := readFileLimited(f, 1<<20)
 		if err != nil {
 			return err
 		}
@@ -343,11 +344,30 @@ func cmdUnlock(args []string) error {
 	return nil
 }
 
-func loadKeyFile(path string) (*core.Identity, error) {
-	data, err := os.ReadFile(path)
+func readFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		clear(data)
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		clear(data)
+		return nil, fmt.Errorf("%s exceeds the %d-byte limit", filepath.Base(path), maxBytes)
+	}
+	return data, nil
+}
+
+func loadKeyFile(path string) (*core.Identity, error) {
+	data, err := readFileLimited(path, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(data)
 	pass := ""
 	if core.IdentityFileIsSealed(data) {
 		if pass, err = askSecret("Passphrase for " + filepath.Base(path) + ": "); err != nil {
@@ -401,10 +421,11 @@ func cmdKey(args []string) error {
 		if len(args) != 2 {
 			return errors.New("usage: postlock key import FILE")
 		}
-		data, err := os.ReadFile(args[1])
+		data, err := readFileLimited(args[1], 1<<20)
 		if err != nil {
 			return err
 		}
+		defer clear(data)
 		pass := ""
 		if core.IdentityFileIsSealed(data) {
 			if pass, err = askSecret("Passphrase for " + filepath.Base(args[1]) + ": "); err != nil {

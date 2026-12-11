@@ -78,6 +78,15 @@ func FuzzParsePublicKey(f *testing.F) {
 	})
 }
 
+func TestKeyParsersRejectOversizedText(t *testing.T) {
+	if _, err := ParsePublicKey(publicPrefix + strings.Repeat("A", maxPublicKeyTextBytes)); err == nil {
+		t.Fatal("accepted an oversized public-key string")
+	}
+	if _, err := ParseIdentityText(strings.Repeat("x", maxIdentityTextBytes+1)); err == nil {
+		t.Fatal("accepted an oversized private-key text")
+	}
+}
+
 func TestDualFactorUsesMLKEMAndSeparatePasswordNotXWing(t *testing.T) {
 	first := newID(t)
 	second := newID(t)

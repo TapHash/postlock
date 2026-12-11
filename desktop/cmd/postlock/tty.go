@@ -35,8 +35,10 @@ func askSecret(prompt string) (string, error) {
 	b, err := term.ReadPassword(int(tty.Fd()))
 	fmt.Fprintln(os.Stderr)
 	if err != nil {
+		clear(b)
 		return "", err
 	}
+	defer clear(b)
 	return string(b), nil
 }
 

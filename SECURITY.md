@@ -85,9 +85,10 @@ causes unlocking to fail rather than produce altered data.
 Most data loss in encryption tools comes from file handling, not cryptography. The desktop
 core (`desktop/internal/core`) is built and tested around that:
 
-- **Never overwrites anything.** Output goes to a temporary file in the destination folder,
-  is fsynced, and is committed with a hard link (atomic create-if-absent) or a checked rename.
-  Name clashes get `name (1).ext`.
+- **Never overwrites an existing output file.** Output goes to a temporary file in the
+  destination folder, is fsynced, and is committed with an atomic hard link (create-if-absent).
+  If the filesystem cannot provide that operation, Postlock fails rather than falling back to
+  a racy rename. Name clashes get `name (1).ext`.
 - **Verifies every locked file.** After writing, it re-reads the file from disk and decrypts
   both layers with the file keys captured during encryption, checking both header MACs and
   every chunk of both layers, then compares a SHA-256 of the plaintext with what was read.
