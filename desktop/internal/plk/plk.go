@@ -228,6 +228,7 @@ func headerMAC(fileKey, raw []byte) []byte {
 	if err != nil {
 		panic(err)
 	}
+	defer clear(key)
 	m := hmac.New(sha512.New, key)
 	m.Write(raw)
 	return m.Sum(nil)[:macSize]
@@ -385,8 +386,19 @@ func encrypt(dst io.Writer, dual bool, recipients ...Recipient) (w io.WriteClose
 	if len(recipients) == 0 {
 		return nil, nil, errors.New("plk: no recipients")
 	}
-	fileKey = make([]byte, fileKeySize)
-	rand.Read(fileKey)
+
+	// Keep the generated key local until the header and writer are ready.
+	// Every error path before the successful return must wipe this buffer.
+	fk := make([]byte, fileKeySize)
+	if _, err := rand.Read(fk); err != nil {
+		return nil, nil, fmt.Errorf("plk: generate file key: %w", err)
+	}
+	keepFileKey := false
+	defer func() {
+		if !keepFileKey {
+			clear(fk)
+		}
+	}()
 
 	h := &header{}
 	switch r := recipients[0].(type) {
@@ -404,9 +416,11 @@ func encrypt(dst io.Writer, dual bool, recipients ...Recipient) (w io.WriteClose
 		h.kind = kindPassword
 		h.memKiB, h.time, h.threads = r.memKiB, r.time, r.threads
 		h.salt = make([]byte, saltSize)
-		rand.Read(h.salt)
+		if _, err := rand.Read(h.salt); err != nil {
+			return nil, nil, fmt.Errorf("plk: generate password salt: %w", err)
+		}
 		kek := passwordKEK(r.password, h.salt, h.memKiB, h.time, h.threads)
-		h.wrapped = wrap(kek, fileKey, h.passwordAAD())
+		h.wrapped = wrap(kek, fk, h.passwordAAD())
 		clear(kek)
 	case *KEMRecipient:
 		if len(recipients) > MaxRecipients {
@@ -426,7 +440,7 @@ func encrypt(dst io.Writer, dual bool, recipients ...Recipient) (w io.WriteClose
 			ss, ct := kr.ek.Encapsulate()
 			kek := kemKEK(ss)
 			clear(ss)
-			h.stanzas[i] = stanza{ct: ct, wrapped: wrap(kek, fileKey, append(bytes.Clone(prefix), ct...))}
+			h.stanzas[i] = stanza{ct: ct, wrapped: wrap(kek, fk, append(bytes.Clone(prefix), ct...))}
 			clear(kek)
 		}
 	default:
@@ -441,18 +455,22 @@ func encrypt(dst io.Writer, dual bool, recipients ...Recipient) (w io.WriteClose
 	if h.kind == kindPassword {
 		raw = append(raw, h.wrapped...)
 	}
-	raw = append(raw, headerMAC(fileKey, raw)...)
+	raw = append(raw, headerMAC(fk, raw)...)
 	salt := make([]byte, saltSize)
-	rand.Read(salt)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, nil, fmt.Errorf("plk: generate payload salt: %w", err)
+	}
 	raw = append(raw, salt...)
 	if _, err := dst.Write(raw); err != nil {
 		return nil, nil, err
 	}
-	payloadKey, err := hkdf.Key(sha512.New, fileKey, salt, labelPayload, 32)
+	payloadKey, err := hkdf.Key(sha512.New, fk, salt, labelPayload, 32)
 	if err != nil {
 		return nil, nil, err
 	}
-	return newWriter(dst, payloadKey), fileKey, nil
+	writer := newWriter(dst, payloadKey)
+	keepFileKey = true
+	return writer, fk, nil
 }
 
 // Decrypt reads the header, finds the file key with one of the identities,

@@ -56,9 +56,8 @@ await test("same ML-KEM-1024 and X-Wing public key as Go from the same secret ke
   assert.equal(id.publicKey, readFileSync(join(vectors, "public-key.txt"), "utf8").trim());
 });
 
-await test("ML-KEM seed import is byte-for-byte deterministic in JavaScript", async () => {
+await test("ML-KEM seed import is byte-for-byte deterministic without retaining the seed", async () => {
   const again = await P.parseIdentityText(identityText);
-  assert.deepEqual(again.seed, id.seed);
   assert.deepEqual(again.outerSecret, id.outerSecret);
   assert.deepEqual(again.outerPublic, id.outerPublic);
   assert.equal(again.publicKey, id.publicKey);
@@ -69,7 +68,10 @@ await test("ML-KEM seed import is byte-for-byte deterministic in JavaScript", as
   assert.ok(seedLine, "serialized identity is missing its ML-KEM seed line");
   const encoded = globalThis.pqlib.base64urlnopad.decode(seedLine.slice("POSTLOCK-SECRET-KEY-1".length));
   assert.equal(encoded.length, 68);
-  assert.deepEqual(id.seed, encoded.slice(0, 64));
+  const expanded = globalThis.pqlib.ml_kem1024.keygen(encoded.slice(0, 64));
+  assert.deepEqual(id.outerSecret, expanded.secretKey);
+  assert.deepEqual(id.outerPublic, expanded.publicKey);
+  encoded.fill(0);
 });
 
 await test("ML-KEM seed import remains byte-for-byte stable across 16 distinct seeds", async () => {
@@ -89,11 +91,14 @@ await test("ML-KEM seed import remains byte-for-byte stable across 16 distinct s
     const text = id.inner + "\n" + line + "\n";
     const first = await P.parseIdentityText(text);
     const second = await P.parseIdentityText(text);
-    assert.deepEqual(first.seed, seed);
-    assert.deepEqual(second.seed, seed);
+    const expected = globalThis.pqlib.ml_kem1024.keygen(seed);
+    assert.deepEqual(first.outerSecret, expected.secretKey);
+    assert.deepEqual(first.outerPublic, expected.publicKey);
     assert.deepEqual(second.outerSecret, first.outerSecret);
     assert.deepEqual(second.outerPublic, first.outerPublic);
     assert.equal(second.publicKey, first.publicKey);
+    seed.fill(0);
+    expected.secretKey.fill(0);
   }
 });
 
@@ -111,6 +116,11 @@ await test("identity parser rejects every single-bit seed/checksum mutation", as
   }
 });
 
+await test("key parsers reject oversized input before decoding", async () => {
+  assert.throws(() => P.parsePublicKey("plk1" + "A".repeat(8192)), { code: "bad-key" });
+  await rejects(P.parseIdentityText("x".repeat((1 << 20) + 1)), "bad-key");
+});
+
 await test("identity parser rejects duplicate and incomplete secret lines", async () => {
   const lines = id.text.trim().split("\n");
   const seedLine = lines.find((line) => line.startsWith("POSTLOCK-SECRET-KEY-1"));
@@ -124,7 +134,6 @@ await test("identity parser rejects duplicate and incomplete secret lines", asyn
 await test("identity parser accepts CRLF and comments without changing key bytes", async () => {
   const withComments = "# test identity\r\n" + id.text.replaceAll("\n", "\r\n");
   const reparsed = await P.parseIdentityText(withComments);
-  assert.deepEqual(reparsed.seed, id.seed);
   assert.deepEqual(reparsed.outerSecret, id.outerSecret);
   assert.equal(reparsed.publicKey, id.publicKey);
 })
@@ -146,8 +155,11 @@ for (const [source, path] of seedVectorSources) {
       const sum = globalThis.pqlib.sha256(joinBytes(new TextEncoder().encode(prefix), seed)).slice(0, 4);
       const seedLine = prefix + globalThis.pqlib.base64urlnopad.encode(joinBytes(seed, sum));
       const parsed = await P.parseIdentityText(id.inner + "\n" + seedLine + "\n");
-      assert.deepEqual(parsed.seed, seed, `${source} vector ${index} seed round trip`);
+      const expanded = globalThis.pqlib.ml_kem1024.keygen(seed);
+      assert.deepEqual(parsed.outerSecret, expanded.secretKey, `${source} vector ${index} seed-derived secret key mismatch`);
       assert.deepEqual(parsed.outerPublic, expectedPublicKey, `${source} vector ${index} encapsulation key mismatch`);
+      seed.fill(0);
+      expanded.secretKey.fill(0);
     }
   });
 }
