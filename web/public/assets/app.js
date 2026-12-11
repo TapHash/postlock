@@ -416,21 +416,28 @@
   $("unlock-key-file").addEventListener("change", async (e) => {
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
+    if (unlockKeyBytes) unlockKeyBytes.fill(0);
+    unlockKeyBytes = null;
+    $("unlock-key-file-name").textContent = "";
     if (!f) return;
+    let bytes = null;
     try {
-      const bytes = await readKeyBytes(f);
+      bytes = await readKeyBytes(f);
       const { sealed } = await PL.keyFileInfo(bytes);
       unlockKeyBytes = bytes;
+      bytes = null; // ownership moved to unlockKeyBytes
       $("unlock-key").value = "";
       $("unlock-key-file-name").textContent = "Using " + f.name;
       $("unlock-keypass-wrap").hidden = !sealed;
     } catch (err) {
+      if (bytes) bytes.fill(0);
       unlockKeyBytes = null;
       setStatus($("unlock-status"), "error", explain(err));
     }
   });
   $("unlock-key").addEventListener("input", () => {
     if ($("unlock-key").value.trim()) {
+      if (unlockKeyBytes) unlockKeyBytes.fill(0);
       unlockKeyBytes = null;
       $("unlock-keypass-wrap").hidden = true;
       $("unlock-key-file-name").textContent = "";
@@ -457,14 +464,30 @@
         const pasted = $("unlock-key").value.trim();
         if (pasted) {
           opener.identities.push(await PL.parseIdentityText(pasted));
+          $("unlock-key").value = "";
         } else if (unlockKeyBytes) {
           setStatus(status, "busy", "Opening your key file…");
-          opener.identities.push(await PL.loadIdentity(unlockKeyBytes, $("unlock-keypass").value));
+          const keyBytes = unlockKeyBytes;
+          try {
+            opener.identities.push(await PL.loadIdentity(keyBytes, $("unlock-keypass").value));
+          } finally {
+            keyBytes.fill(0);
+            if (unlockKeyBytes === keyBytes) unlockKeyBytes = null;
+            $("unlock-key-file-name").textContent = "";
+          }
         } else {
           throw new Error("Load your Postlock private key file or paste its two secret key lines.");
         }
       }
     } catch (err) {
+      for (const identity of opener.identities) PL.wipeIdentity(identity);
+      opener.identities.length = 0;
+      if (unlockKeyBytes) unlockKeyBytes.fill(0);
+      unlockKeyBytes = null;
+      $("unlock-key").value = "";
+      $("unlock-keypass").value = "";
+      $("unlock-pw").value = "";
+      $("unlock-dual-pw").value = "";
       setStatus(status, "error", explain(err));
       go.disabled = false;
       return;
@@ -518,6 +541,14 @@
     } catch (err) {
       setStatus(status, "error", explain(err));
     } finally {
+      for (const identity of opener.identities) PL.wipeIdentity(identity);
+      opener.identities.length = 0;
+      if (unlockKeyBytes) unlockKeyBytes.fill(0);
+      unlockKeyBytes = null;
+      $("unlock-pw").value = "";
+      $("unlock-dual-pw").value = "";
+      $("unlock-keypass").value = "";
+      $("unlock-key").value = "";
       go.disabled = false;
     }
   });
@@ -533,8 +564,9 @@
     if (problem) { setStatus(status, "error", problem); return; }
     go.disabled = true;
     setStatus(status, "busy", "Creating your key…");
+    let newIdentity = null;
     try {
-      const identity = await PL.generateIdentity();
+      const identity = newIdentity = await PL.generateIdentity();
       const publicKey = identity.publicKey;
       const sealed = await PL.sealIdentity(identity, pw);
       const pubFile = `# Postlock public key. Share it freely: people can lock files that only you can open.\n${publicKey}\n`;
@@ -560,6 +592,7 @@
     } catch (err) {
       setStatus(status, "error", explain(err));
     } finally {
+      if (newIdentity) PL.wipeIdentity(newIdentity);
       go.disabled = false;
     }
   });
@@ -568,14 +601,20 @@
   $("findpub-file").addEventListener("change", async (e) => {
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
+    if (findKeyBytes) findKeyBytes.fill(0);
+    findKeyBytes = null;
     if (!f) return;
+    let bytes = null;
     try {
-      findKeyBytes = await readKeyBytes(f);
-      const { sealed } = await PL.keyFileInfo(findKeyBytes);
+      bytes = await readKeyBytes(f);
+      const { sealed } = await PL.keyFileInfo(bytes);
+      findKeyBytes = bytes;
+      bytes = null; // ownership moved to findKeyBytes
       $("findpub-name").textContent = f.name;
       $("findpub-pw-wrap").hidden = !sealed;
       setStatus($("findpub-status"), "", "");
     } catch (err) {
+      if (bytes) bytes.fill(0);
       findKeyBytes = null;
       setStatus($("findpub-status"), "error", explain(err));
     }
@@ -587,15 +626,22 @@
     clear(out);
     if (!findKeyBytes) { setStatus(status, "error", "Choose your key file first."); return; }
     setStatus(status, "busy", "Opening the key file…");
+    let identity = null;
     try {
-      const identity = await PL.loadIdentity(findKeyBytes, $("findpub-pw").value);
+      identity = await PL.loadIdentity(findKeyBytes, $("findpub-pw").value);
+      const publicKey = identity.publicKey;
       const copy = el("button", { type: "button", class: "btn btn-quiet btn-small", text: "Copy public key" });
-      copy.addEventListener("click", () => copyText(identity.publicKey, copy));
-      out.append(el("div", { class: "key-box", text: identity.publicKey }), el("div", { class: "row" }, copy));
+      copy.addEventListener("click", () => copyText(publicKey, copy));
+      out.append(el("div", { class: "key-box", text: publicKey }), el("div", { class: "row" }, copy));
       setStatus(status, "ok", "This is the public key for that key file.");
-      $("findpub-pw").value = "";
     } catch (err) {
       setStatus(status, "error", explain(err));
+    } finally {
+      if (identity) PL.wipeIdentity(identity);
+      if (findKeyBytes) findKeyBytes.fill(0);
+      findKeyBytes = null;
+      $("findpub-pw").value = "";
+      $("findpub-name").textContent = "";
     }
   });
 })();
