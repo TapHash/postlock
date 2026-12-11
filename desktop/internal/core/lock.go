@@ -157,7 +157,7 @@ func LockFile(src string, secret Secret, o LockOptions) (Result, error) {
 
 	plainHash := sha256.New()
 	bw := bufio.NewWriterSize(tmp, 1<<20)
-	w, keys, err := encryptLayers(bw, outerRs, innerRs)
+	w, keys, err := encryptLayers(bw, outerRs, innerRs, secret.Password != "" && len(secret.Keys) > 0)
 	if err != nil {
 		return res, err
 	}
@@ -236,8 +236,15 @@ func (l layeredWriter) Close() error {
 
 // encryptLayers returns a writer that encrypts with age (inner) and then
 // with PLK1 (outer) into dst.
-func encryptLayers(dst io.Writer, outerRs []plk.Recipient, innerRs []age.Recipient) (io.WriteCloser, layerKeys, error) {
-	ow, outerKey, err := plk.Encrypt(dst, outerRs...)
+func encryptLayers(dst io.Writer, outerRs []plk.Recipient, innerRs []age.Recipient, dual bool) (io.WriteCloser, layerKeys, error) {
+	var ow io.WriteCloser
+	var outerKey []byte
+	var err error
+	if dual {
+		ow, outerKey, err = plk.EncryptDual(dst, outerRs...)
+	} else {
+		ow, outerKey, err = plk.Encrypt(dst, outerRs...)
+	}
 	if err != nil {
 		return nil, layerKeys{}, err
 	}
@@ -374,7 +381,7 @@ func LockFolder(dir string, secret Secret, o LockOptions) (Result, error) {
 
 	tarHash := sha256.New()
 	bw := bufio.NewWriterSize(tmp, 1<<20)
-	w, keys, err := encryptLayers(bw, outerRs, innerRs)
+	w, keys, err := encryptLayers(bw, outerRs, innerRs, secret.Password != "" && len(secret.Keys) > 0)
 	if err != nil {
 		return res, err
 	}

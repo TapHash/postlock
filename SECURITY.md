@@ -17,7 +17,8 @@ random keys:
 | | Outer layer (PLK1) | Inner layer (age v1) |
 |---|---|---|
 | Key mode | ML-KEM-1024 (FIPS 203, category 5) | X-Wing: ML-KEM-768 + X25519 |
-| Password mode | Argon2id, 256 MiB, 3 passes, 4 lanes | scrypt, N=2^18, r=8 |
+| Password mode | Argon2id, 256 MiB, 3 passes, 4 lanes | scrypt, N=2^18, r=8, same password |
+| Dual-Factor mode | ML-KEM-1024 (FIPS 203, category 5) | scrypt, N=2^18, r=8, separate password |
 | File key | 256 bits | 128 bits |
 | Payload | AES-256-GCM, 64 KiB STREAM chunks | ChaCha20-Poly1305, 64 KiB STREAM chunks |
 | Integrity | HMAC-SHA-512 header MAC, HKDF-SHA-512 | HMAC-SHA-256 header MAC, HKDF-SHA-256 |
@@ -36,14 +37,13 @@ browser's WebCrypto (AES-GCM).
   ML-KEM-1024 (outer) and the X-Wing combination of ML-KEM-768 and X25519 (inner). A quantum
   computer running Shor's algorithm breaks X25519, but X25519 alone unlocks nothing: it is one
   of two inputs to the inner key, next to ML-KEM-768.
-- **Password mode:** only symmetric cryptography, by design. A KEM such as ML-KEM establishes a
-  shared secret between parties who have none; a password already is one, so a KEM would add
-  nothing an attacker couldn't bypass by guessing the password. Grover's algorithm at best halves
-  effective key length and parallelizes poorly; 256-bit outer keys keep 128-bit security against
-  it (NIST defines its post-quantum security categories by the cost of AES key search). The
-  practical limit is password strength, hence the 12-character minimum and memory-hard
-  Argon2id (256 MiB) and scrypt. For high-value files, use key mode: a stolen key-locked file
-  offers nothing to guess without the key file.
+- **Password mode:** only symmetric cryptography, by design. The same password is used by the
+  outer Argon2id layer and inner scrypt layer. An offline guess can be checked at the outer
+  layer, so the two KDF costs do not add together. Password strength remains critical.
+- **Dual-Factor mode:** the outer layer is ML-KEM-1024 and the inner age layer is scrypt with a
+  separate password. A copied locked file cannot be tested against the inner password until the
+  matching private key has opened the outer layer. The private key and password are both
+  required; losing either means the file cannot be recovered.
 - Classic-only keys (X25519 `age1…`, SSH) are refused.
 
 ### Status
@@ -69,7 +69,7 @@ causes unlocking to fail rather than produce altered data.
 - Weak passwords. Password files can be attacked offline; scrypt slows each guess to about a
   second and 256 MiB of memory, but only length and randomness truly help. Postlock enforces
   a 12-character minimum and offers 125-bit generated passwords.
-- Loss of the password or key. There is no recovery, escrow or backdoor.
+- Loss of the password or key. Dual-Factor files require both; there is no recovery, escrow or backdoor.
 - Metadata of single files: the file name stays visible and the size is roughly preserved
   (plus about 0.4–3.5 KB of headers).
   Locking a folder hides names, sizes and structure inside the archive.

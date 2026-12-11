@@ -42,6 +42,7 @@ const (
 	KindNotLocked Kind = iota
 	KindPassword
 	KindKey
+	KindDual
 )
 
 func (k Kind) String() string {
@@ -50,6 +51,8 @@ func (k Kind) String() string {
 		return "password"
 	case KindKey:
 		return "post-quantum key"
+	case KindDual:
+		return "post-quantum key and password"
 	}
 	return "not a Postlock file"
 }
@@ -64,10 +67,16 @@ func InspectReader(r io.Reader) (Kind, error) {
 	if err != nil {
 		return KindNotLocked, nil
 	}
-	if k == plk.KindPassword {
+	switch k {
+	case plk.KindPassword:
 		return KindPassword, nil
+	case plk.KindDual:
+		return KindDual, nil
+	case plk.KindKeys:
+		return KindKey, nil
+	default:
+		return KindNotLocked, nil
 	}
-	return KindKey, nil
 }
 
 // Inspect reports what the file at path needs to be unlocked.

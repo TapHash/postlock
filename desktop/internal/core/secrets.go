@@ -42,8 +42,10 @@ const (
 var b64 = base64.RawURLEncoding
 
 func checksum(prefix string, payload []byte) []byte {
-	h := sha256.Sum256(append([]byte(prefix), payload...))
-	return h[:checksumSize]
+	h := sha256.New()
+	_, _ = h.Write([]byte(prefix))
+	_, _ = h.Write(payload)
+	return h.Sum(nil)[:checksumSize]
 }
 
 // GenerateIdentity creates a new two-layer key.
@@ -65,9 +67,20 @@ func (i *Identity) PublicKey() *PublicKey {
 }
 
 // Text returns the two secret key lines, as stored inside a key file.
+// Temporary copies of the ML-KEM seed are cleared after encoding.
 func (i *Identity) Text() string {
 	seed := i.Outer.Seed()
-	return i.Inner.String() + "\n" + secretPrefix + b64.EncodeToString(append(bytes.Clone(seed), checksum(secretPrefix, seed)...)) + "\n"
+	defer clear(seed)
+
+	sum := checksum(secretPrefix, seed)
+	payload := make([]byte, 0, len(seed)+len(sum))
+	payload = append(payload, seed...)
+	payload = append(payload, sum...)
+	clear(sum)
+
+	encoded := b64.EncodeToString(payload)
+	clear(payload)
+	return i.Inner.String() + "\n" + secretPrefix + encoded + "\n"
 }
 
 // String encodes the public key as "plk1" + base64url(ML-KEM-1024 key ||
@@ -167,28 +180,42 @@ var (
 // layers returns the recipients for the outer and inner layer. Each layer
 // gets its own independent key material.
 func (s Secret) layers() ([]plk.Recipient, []age.Recipient, error) {
-	switch {
-	case s.Password != "" && len(s.Keys) > 0:
-		return nil, nil, errors.New("a password can't be combined with keys")
-	case s.Password != "":
+	if s.Password != "" {
 		if err := CheckPassword(s.Password); err != nil {
 			return nil, nil, err
 		}
-		outer := plk.NewPasswordRecipient(s.Password)
-		outer.SetParams(argonMemKiB, argonTime, argonThreads)
 		inner, err := age.NewScryptRecipient(s.Password)
 		if err != nil {
 			return nil, nil, err
 		}
 		inner.SetWorkFactor(scryptLogN)
+		if len(s.Keys) > 0 {
+			if len(s.Keys) > plk.MaxRecipients {
+				return nil, nil, fmt.Errorf("at most %d public keys per file", plk.MaxRecipients)
+			}
+			outer := make([]plk.Recipient, 0, len(s.Keys))
+			for _, k := range s.Keys {
+				if k == nil || k.Outer == nil {
+					return nil, nil, errors.New("invalid Postlock public key")
+				}
+				outer = append(outer, k.Outer)
+			}
+			return outer, []age.Recipient{inner}, nil
+		}
+		outer := plk.NewPasswordRecipient(s.Password)
+		outer.SetParams(argonMemKiB, argonTime, argonThreads)
 		return []plk.Recipient{outer}, []age.Recipient{inner}, nil
-	case len(s.Keys) > 0:
+	}
+	if len(s.Keys) > 0 {
 		if len(s.Keys) > plk.MaxRecipients {
 			return nil, nil, fmt.Errorf("at most %d public keys per file", plk.MaxRecipients)
 		}
-		var outer []plk.Recipient
-		var inner []age.Recipient
+		outer := make([]plk.Recipient, 0, len(s.Keys))
+		inner := make([]age.Recipient, 0, len(s.Keys))
 		for _, k := range s.Keys {
+			if k == nil || k.Outer == nil || k.Inner == nil {
+				return nil, nil, errors.New("invalid Postlock public key")
+			}
 			outer = append(outer, k.Outer)
 			inner = append(inner, k.Inner)
 		}
@@ -235,7 +262,10 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	outer, err := plk.Decrypt(src, outerIDs...)
+	br := bufio.NewReaderSize(src, 64*1024)
+	start, _ := br.Peek(10)
+	dual := len(start) == 10 && string(start[:8]) == plk.Magic && start[9] == byte(plk.KindDual)
+	outer, err := plk.Decrypt(br, outerIDs...)
 	switch {
 	case errors.Is(err, plk.ErrWrongSecret):
 		return nil, ErrWrongSecret
@@ -243,6 +273,12 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 		return nil, ErrNotLocked
 	case err != nil:
 		return nil, err
+	}
+	if dual {
+		outer, err = requireInnerScrypt(outer)
+		if err != nil {
+			return nil, err
+		}
 	}
 	inner, err := age.Decrypt(outer, innerIDs...)
 	if err != nil {
@@ -280,7 +316,13 @@ func LockBytes(data []byte, s Secret) ([]byte, error) {
 		return nil, err
 	}
 	var buf bytes.Buffer
-	ow, fk, err := plk.Encrypt(&buf, outerRs...)
+	var ow io.WriteCloser
+	var fk []byte
+	if s.Password != "" && len(s.Keys) > 0 {
+		ow, fk, err = plk.EncryptDual(&buf, outerRs...)
+	} else {
+		ow, fk, err = plk.Encrypt(&buf, outerRs...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -308,4 +350,59 @@ func UnlockBytes(data []byte, o Opener) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(r)
+}
+
+const maxInnerAgeHeaderBytes = 1 << 20
+
+func readBoundedLine(r *bufio.Reader, remaining int) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(line)+len(part) > remaining {
+			return nil, errors.New("dual-factor inner header is too large")
+		}
+		line = append(line, part...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return line, nil
+	}
+}
+
+func requireInnerScrypt(r io.Reader) (io.Reader, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var header bytes.Buffer
+	line, err := readBoundedLine(br, maxInnerAgeHeaderBytes)
+	if err != nil || string(line) != "age-encryption.org/v1\n" {
+		return nil, errors.New("dual-factor file has an invalid inner header")
+	}
+	header.Write(line)
+	total := len(line)
+	stanzas := 0
+	for {
+		line, err = readBoundedLine(br, maxInnerAgeHeaderBytes-total)
+		if err != nil {
+			return nil, errors.New("dual-factor inner header is incomplete or too large")
+		}
+		total += len(line)
+		header.Write(line)
+		trimmed := strings.TrimSpace(string(line))
+		if strings.HasPrefix(trimmed, "--- ") {
+			break
+		}
+		if strings.HasPrefix(trimmed, "-> ") {
+			fields := strings.Fields(trimmed)
+			if len(fields) != 4 || fields[1] != "scrypt" {
+				return nil, errors.New("dual-factor file must use a password-protected inner age layer")
+			}
+			stanzas++
+		}
+	}
+	if stanzas != 1 {
+		return nil, errors.New("dual-factor file must contain exactly one inner scrypt recipient")
+	}
+	return io.MultiReader(bytes.NewReader(header.Bytes()), br), nil
 }
