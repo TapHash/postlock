@@ -219,7 +219,9 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(name, 0o755); err != nil {
+			// Extracted plaintext stays private after it is moved out of the
+			// 0700 staging directory. Never let archive metadata widen access.
+			if err := root.MkdirAll(name, 0o700); err != nil {
 				return "", err
 			}
 		case tar.TypeReg:
@@ -227,13 +229,13 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 				return "", err
 			}
 			if d := filepath.Dir(name); d != "." {
-				if err := root.MkdirAll(d, 0o755); err != nil {
+				if err := root.MkdirAll(d, 0o700); err != nil {
 					return "", err
 				}
 			}
-			perm := fs.FileMode(0o644)
+			perm := fs.FileMode(0o600)
 			if hdr.Mode&0o111 != 0 {
-				perm = 0o755
+				perm = 0o700
 			}
 			out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 			if err != nil {
@@ -272,12 +274,9 @@ func extractArchive(r io.Reader, parent, stem string, res *Result) (string, erro
 		from = filepath.Join(tmpDir, entries[0].Name())
 		want = filepath.Join(parent, entries[0].Name())
 	}
-	dst, err := freeDirName(want)
-	if err != nil {
-		return "", err
-	}
 	root.Close()
-	if err := os.Rename(from, dst); err != nil {
+	dst, err := commitDirAutoName(from, want)
+	if err != nil {
 		return "", err
 	}
 	if from != tmpDir {
