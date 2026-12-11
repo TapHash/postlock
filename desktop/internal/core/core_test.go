@@ -749,7 +749,7 @@ func TestIdentityText(t *testing.T) {
 			t.Fatal("a key file needs both secret keys")
 		}
 	}
-	damaged := strings.Replace(id.Text(), lines[1], lines[1][:len(lines[1])-2]+"AA", 1)
+	damaged := strings.Replace(id.Text(), lines[1], lines[1][:len(lines[1])-1]+flip(lines[1][len(lines[1])-1]), 1)
 	if _, err := ParseIdentityText(damaged); err == nil {
 		t.Fatal("damaged secret key accepted")
 	}
