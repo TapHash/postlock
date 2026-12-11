@@ -41,6 +41,11 @@ const (
 
 var b64 = base64.RawURLEncoding
 
+const (
+	maxPublicKeyTextBytes = 8192
+	maxIdentityTextBytes  = 1 << 20
+)
+
 func checksum(prefix string, payload []byte) []byte {
 	h := sha256.New()
 	_, _ = h.Write([]byte(prefix))
@@ -94,6 +99,9 @@ func (p *PublicKey) String() string {
 // ParsePublicKey parses a plk1… public key.
 func ParsePublicKey(s string) (*PublicKey, error) {
 	s = strings.TrimSpace(s)
+	if len(s) > maxPublicKeyTextBytes {
+		return nil, errors.New("that public key is too large")
+	}
 	switch {
 	case strings.HasPrefix(s, publicPrefix):
 	case strings.HasPrefix(s, "age1"):
@@ -127,6 +135,9 @@ func ParsePublicKey(s string) (*PublicKey, error) {
 
 // ParseIdentityText reads the two secret key lines from a key file's text.
 func ParseIdentityText(text string) (*Identity, error) {
+	if len(text) > maxIdentityTextBytes {
+		return nil, errors.New("the key file is too large")
+	}
 	var outer *plk.KEMIdentity
 	var inner *age.HybridIdentity
 	for _, line := range strings.Split(text, "\n") {
@@ -137,13 +148,16 @@ func ParseIdentityText(text string) (*Identity, error) {
 				return nil, errors.New("the key file contains more than one key")
 			}
 			raw, err := b64.DecodeString(line[len(secretPrefix):])
-			if err != nil || len(raw) != 64+checksumSize || !bytes.Equal(raw[64:], checksum(secretPrefix, raw[:64])) {
+			if err != nil {
+				return nil, errors.New("the key file is damaged")
+			}
+			defer clear(raw)
+			if len(raw) != 64+checksumSize || !bytes.Equal(raw[64:], checksum(secretPrefix, raw[:64])) {
 				return nil, errors.New("the key file is damaged")
 			}
 			if outer, err = plk.NewKEMIdentity(raw[:64]); err != nil {
 				return nil, errors.New("the key file is damaged")
 			}
-			clear(raw)
 		case strings.HasPrefix(line, "AGE-SECRET-KEY-PQ-1"):
 			if inner != nil {
 				return nil, errors.New("the key file contains more than one key")
@@ -252,6 +266,47 @@ func (o Opener) layers() ([]plk.Identity, []age.Identity, error) {
 	return outer, inner, nil
 }
 
+// closeOnEOFReader keeps the outer PLK reader's plaintext buffers from
+// surviving after the inner age stream is consumed or abandoned.
+type closeOnEOFReader struct {
+	r        io.Reader
+	closer   io.Closer
+	closed   bool
+	terminal error
+}
+
+func (r *closeOnEOFReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.closed {
+		if r.terminal != nil {
+			return 0, r.terminal
+		}
+		return 0, io.ErrClosedPipe
+	}
+	n, err := r.r.Read(p)
+	if err != nil {
+		r.terminal = err
+		_ = r.Close()
+	}
+	return n, err
+}
+
+func (r *closeOnEOFReader) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	r.r = nil
+	closer := r.closer
+	r.closer = nil
+	if closer != nil {
+		return closer.Close()
+	}
+	return nil
+}
+
 // openLayers peels both layers off r and returns the plaintext reader.
 func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 	outerIDs, innerIDs, err := o.layers()
@@ -274,6 +329,19 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 	case err != nil:
 		return nil, err
 	}
+
+	outerCloser, _ := outer.(io.Closer)
+	keepOuterOpen := false
+	defer func() {
+		if !keepOuterOpen && outerCloser != nil {
+			_ = outerCloser.Close()
+		}
+	}()
+	// Make sure the PLK reader is closed even when age stops on an error.
+	if outerCloser != nil {
+		outer = &closeOnEOFReader{r: outer, closer: outerCloser}
+	}
+
 	if dual {
 		outer, err = requireInnerScrypt(outer)
 		if err != nil {
@@ -287,6 +355,11 @@ func openLayers(r io.Reader, o Opener) (io.Reader, error) {
 			return nil, ErrWrongSecret
 		}
 		return nil, fmt.Errorf("inner layer: %w", err)
+	}
+
+	keepOuterOpen = true
+	if outerCloser != nil {
+		return &closeOnEOFReader{r: inner, closer: outerCloser}, nil
 	}
 	return inner, nil
 }
@@ -348,6 +421,9 @@ func UnlockBytes(data []byte, o Opener) ([]byte, error) {
 	r, err := openLayers(bytes.NewReader(data), o)
 	if err != nil {
 		return nil, err
+	}
+	if closer, ok := r.(io.Closer); ok {
+		defer closer.Close()
 	}
 	return io.ReadAll(r)
 }
