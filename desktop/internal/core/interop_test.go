@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,9 +16,9 @@ import (
 	"postlock/internal/plk"
 )
 
-// Cross-implementation vectors shared with the web app
-// (web/test/interop.mjs). Go writes web/test/vectors/go/, the browser code
-// writes web/test/vectors/js/, and each side must open the other's files.
+// Cross-implementation vectors shared with the browser and RustCrypto oracle.
+// Go writes web/test/vectors/go/, JavaScript writes web/test/vectors/js/,
+// and the independent RustCrypto tool writes web/test/vectors/rust/.
 //
 //	POSTLOCK_WRITE_VECTORS=1 go test ./internal/core -run Interop   # regenerate Go vectors
 //	node web/test/interop.mjs --write                                # regenerate JS vectors
@@ -25,6 +27,80 @@ var vectorDir = filepath.Join("..", "..", "..", "web", "test", "vectors")
 const vectorPassword = "interop test password 1"
 
 var vectorSizes = []int{0, 1, plk.ChunkSize, plk.ChunkSize + 1, 3*plk.ChunkSize + 5}
+
+type mlkemSeedVector struct {
+	Seed             string `json:"seed"`
+	EncapsulationKey string `json:"encapsulation_key"`
+}
+
+// These deterministic seeds are shared with web/test/interop.mjs. They let
+// both implementations independently derive and compare the same ML-KEM keys.
+func deterministicMLKEMSeedVectors(t *testing.T) []mlkemSeedVector {
+	t.Helper()
+	vectors := make([]mlkemSeedVector, 0, 16)
+	for sample := 0; sample < 16; sample++ {
+		seed := make([]byte, 64)
+		for i := range seed {
+			seed[i] = byte((sample*73 + i*29 + (i >> 1)) & 255)
+		}
+		id, err := plk.NewKEMIdentity(seed)
+		if err != nil {
+			clear(seed)
+			t.Fatalf("seed vector %d: %v", sample, err)
+		}
+		vectors = append(vectors, mlkemSeedVector{
+			Seed:             base64.RawURLEncoding.EncodeToString(seed),
+			EncapsulationKey: base64.RawURLEncoding.EncodeToString(id.Recipient().Bytes()),
+		})
+		clear(seed)
+	}
+	return vectors
+}
+
+func verifyMLKEMSeedVectors(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return // ordinary unit tests may run without generated cross-language vectors
+		}
+		t.Fatalf("read ML-KEM seed vectors %s: %v", path, err)
+	}
+	var vectors []mlkemSeedVector
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatalf("decode ML-KEM seed vectors %s: %v", path, err)
+	}
+	if len(vectors) != 16 {
+		t.Fatalf("%s contains %d vectors, want 16", path, len(vectors))
+	}
+	for i, vector := range vectors {
+		seed, err := base64.RawURLEncoding.DecodeString(vector.Seed)
+		if err != nil || len(seed) != 64 {
+			t.Fatalf("%s vector %d has an invalid 64-byte seed: %v", path, i, err)
+		}
+		wantEK, err := base64.RawURLEncoding.DecodeString(vector.EncapsulationKey)
+		if err != nil {
+			clear(seed)
+			t.Fatalf("%s vector %d has invalid encapsulation-key encoding: %v", path, i, err)
+		}
+		id, err := plk.NewKEMIdentity(seed)
+		if err != nil {
+			clear(seed)
+			t.Fatalf("%s vector %d import failed: %v", path, i, err)
+		}
+		gotSeed := id.Seed()
+		if !bytes.Equal(gotSeed, seed) {
+			clear(seed)
+			clear(gotSeed)
+			t.Fatalf("%s vector %d changed the seed bytes", path, i)
+		}
+		clear(gotSeed)
+		clear(seed)
+		if !bytes.Equal(id.Recipient().Bytes(), wantEK) {
+			t.Fatalf("%s vector %d produced a different ML-KEM-1024 encapsulation key", path, i)
+		}
+	}
+}
 
 func vectorPlain(n int) []byte {
 	b := make([]byte, n)
@@ -63,10 +139,13 @@ func TestInteropVectors(t *testing.T) {
 		os.RemoveAll(dir)
 		os.MkdirAll(dir, 0o755)
 		for _, n := range vectorSizes {
-			for _, mode := range []string{"pw", "key"} {
+			for _, mode := range []string{"pw", "key", "dual"} {
 				s := Secret{Password: vectorPassword}
 				if mode == "key" {
 					s = Secret{Keys: []*PublicKey{id.PublicKey()}}
+				}
+				if mode == "dual" {
+					s = Secret{Password: vectorPassword, Keys: []*PublicKey{id.PublicKey()}}
 				}
 				data, err := LockBytes(vectorPlain(n), s)
 				if err != nil {
@@ -74,6 +153,14 @@ func TestInteropVectors(t *testing.T) {
 				}
 				os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.plk", mode, n)), data, 0o644)
 			}
+		}
+		seedData, err := json.MarshalIndent(deterministicMLKEMSeedVectors(t), "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedData = append(seedData, '\n')
+		if err := os.WriteFile(filepath.Join(dir, "mlkem-seeds.json"), seedData, 0o644); err != nil {
+			t.Fatal(err)
 		}
 		msg, _ := LockBytes([]byte("Hello from Go ✓"), Secret{Password: vectorPassword})
 		os.WriteFile(filepath.Join(dir, "message.txt"), []byte(plk.Armor(msg)), 0o644)
@@ -114,6 +201,10 @@ func TestInteropVectors(t *testing.T) {
 		t.Fatal("accepted an excessive inner scrypt work factor")
 	}
 
+	verifyMLKEMSeedVectors(t, filepath.Join(vectorDir, "go", "mlkem-seeds.json"))
+	verifyMLKEMSeedVectors(t, filepath.Join(vectorDir, "js", "mlkem-seeds.json"))
+	verifyMLKEMSeedVectors(t, filepath.Join(vectorDir, "rust", "mlkem-seeds.json"))
+
 	// Open everything the JavaScript implementation wrote.
 	jsDir := filepath.Join(vectorDir, "js")
 	entries, err := os.ReadDir(jsDir)
@@ -147,21 +238,35 @@ func TestInteropVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: unexpected vector name", name)
 			}
+			mode := strings.SplitN(name, "-", 2)[0]
 			o := Opener{Password: vectorPassword}
-			if strings.HasPrefix(name, "key-") {
+			switch mode {
+			case "key":
 				o = Opener{Identities: []*Identity{id}}
+			case "dual":
+				o = Opener{Password: vectorPassword, Identities: []*Identity{id}}
 			}
 			got, err := UnlockBytes(data, o)
 			if err != nil || !bytes.Equal(got, vectorPlain(n)) {
 				t.Fatalf("%s: %v (got %d bytes)", name, err, len(got))
 			}
-			// And the other secret must not open it.
-			other := Opener{Identities: []*Identity{id}}
-			if strings.HasPrefix(name, "key-") {
-				other = Opener{Password: vectorPassword}
-			}
-			if _, err := UnlockBytes(data, other); err == nil {
-				t.Fatalf("%s opened with the wrong kind of secret", name)
+			if mode == "dual" {
+				for partialName, partial := range map[string]Opener{
+					"password only": {Password: vectorPassword},
+					"key only":      {Identities: []*Identity{id}},
+				} {
+					if _, err := UnlockBytes(data, partial); !errors.Is(err, ErrWrongSecret) {
+						t.Fatalf("%s opened with %s: %v", name, partialName, err)
+					}
+				}
+			} else {
+				other := Opener{Identities: []*Identity{id}}
+				if mode == "key" {
+					other = Opener{Password: vectorPassword}
+				}
+				if _, err := UnlockBytes(data, other); err == nil {
+					t.Fatalf("%s opened with the wrong kind of secret", name)
+				}
 			}
 		default:
 			continue

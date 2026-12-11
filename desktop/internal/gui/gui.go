@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -293,6 +292,7 @@ const (
 	optPassword = "With a password"
 	optMyKey    = "With my post-quantum key"
 	optTheirKey = "For someone else (their public key)"
+	optDual     = "Dual-Factor (key + separate password)"
 )
 
 // chooseSecret asks how to lock. It returns the secret and a short
@@ -309,12 +309,13 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 	}
 	choice, err := zenity.List(
 		"How should "+what+" be locked?\n\n"+
-			"• Password: anyone with the password can unlock. Argon2id + scrypt, AES-256 + ChaCha20.\n"+
-			"• My key: only you, with your key file and its passphrase. ML-KEM-1024 + X-Wing.\n"+
-			"• Someone else: only the owner of that public key can unlock.\n\n"+
-			"Every file gets two independent post-quantum layers.",
-		[]string{optPassword, myKey, optTheirKey}, dialogOptions(
-			zenity.OKLabel("Continue"), zenity.Height(380), zenity.Width(600), zenity.DisallowEmpty())...)
+			"• Password: the password opens both encryption layers.\n"+
+			"• My key: only your Postlock private key can unlock.\n"+
+			"• Someone else: lock to their saved Postlock public key(s).\n"+
+			"• Dual-Factor: a Postlock key and a separate password are both required.\n\n"+
+			"Dual-Factor uses ML-KEM-1024 outside and age scrypt inside. Share the password separately from the key.",
+		[]string{optPassword, myKey, optTheirKey, optDual}, dialogOptions(
+			zenity.OKLabel("Continue"), zenity.Height(440), zenity.Width(640), zenity.DisallowEmpty())...)
 	if err != nil {
 		return core.Secret{}, "", false
 	}
@@ -327,6 +328,38 @@ func chooseSecret(what string) (core.Secret, string, bool) {
 		return core.Secret{Password: pass}, "with your password", true
 	case optTheirKey:
 		return chooseRecipients(ks)
+	case optDual:
+		who, err := zenity.List("Which Postlock key should be required?", []string{myKey, optTheirKey}, dialogOptions(
+			zenity.OKLabel("Continue"), zenity.CancelLabel("Back"), zenity.Width(560), zenity.DisallowEmpty())...)
+		if err != nil {
+			return core.Secret{}, "", false
+		}
+		var secret core.Secret
+		var how string
+		if who == optTheirKey {
+			var ok bool
+			secret, how, ok = chooseRecipients(ks)
+			if !ok {
+				return core.Secret{}, "", false
+			}
+		} else {
+			if !ks.Exists() && !createKeyFlow(ks) {
+				return core.Secret{}, "", false
+			}
+			pub, err := ks.PublicKey()
+			if err != nil {
+				showErr(err)
+				return core.Secret{}, "", false
+			}
+			secret.Keys = []*core.PublicKey{pub}
+			how = "with your post-quantum key"
+		}
+		pass, ok := askNewPassword("Choose the separate second-factor password. Do not reuse the passphrase that protects the private key file.")
+		if !ok {
+			return core.Secret{}, "", false
+		}
+		secret.Password = pass
+		return secret, how + " and a separate password", true
 	default: // my key
 		if !ks.Exists() {
 			if !createKeyFlow(ks) {
@@ -387,7 +420,7 @@ func askNewPassword(prompt string) (string, bool) {
 
 func unlockFlow(paths []string) {
 	plan := core.PlanUnlock(paths)
-	todo := append(append([]string{}, plan.Password...), plan.Key...)
+	todo := append(append(append([]string{}, plan.Password...), plan.Key...), plan.Dual...)
 	if len(todo) > 0 && !confirmBatchSelection("Unlock", todo) {
 		return
 	}
@@ -395,10 +428,11 @@ func unlockFlow(paths []string) {
 	for p, e := range plan.Bad {
 		skipped = append(skipped, filepath.Base(p)+": "+e.Error())
 	}
-	var opener core.Opener
 
-	if len(plan.Key) > 0 {
-		id, ok := unlockMyKey(len(plan.Key))
+	var opener core.Opener
+	keyPaths := append(append([]string{}, plan.Key...), plan.Dual...)
+	if len(keyPaths) > 0 {
+		id, ok := unlockMyKey(len(keyPaths))
 		if !ok {
 			return
 		}
@@ -406,54 +440,66 @@ func unlockFlow(paths []string) {
 			opener.Identities = append(opener.Identities, id)
 		}
 	}
-	if len(plan.Password) > 0 {
-		p, err := zenity.Entry(fmt.Sprintf("Enter the password for %s.", describe(plan.Password)), dialogOptions(zenity.HideText(), zenity.Width(560))...)
-		if err != nil {
-			return
-		}
-		opener.Password = p
-	}
 
-	if len(todo) == 0 {
-		if len(skipped) > 0 {
-			summarize("Unlocked", "", nil, nil, skipped)
-		}
-		return
-	}
 	opts := core.UnlockOptions{Extract: true, AutoRename: true}
 	var results []core.Result
 	var failures []failure
-	for len(todo) > 0 {
-		current := opener
-		res, fails := runBatch("Unlocking", todo, func(p string, progress func(int64, int64)) (core.Result, error) {
-			o := opts
-			o.Progress = progress
-			return core.Unlock(p, current, o)
-		})
-		results = append(results, res...)
-		todo = nil
-		// Files that rejected the password get another chance.
-		var pwWrong []string
-		for _, f := range fails {
-			if errors.Is(f.err, core.ErrWrongSecret) && slices.Contains(plan.Password, f.path) {
-				pwWrong = append(pwWrong, f.path)
-			} else {
-				failures = append(failures, f)
+	process := func(paths []string, current core.Opener, retryPassword bool) {
+		todo := append([]string(nil), paths...)
+		for len(todo) > 0 {
+			res, fails := runBatch("Unlocking", todo, func(p string, progress func(int64, int64)) (core.Result, error) {
+				o := opts
+				o.Progress = progress
+				return core.Unlock(p, current, o)
+			})
+			results = append(results, res...)
+			todo = nil
+			if !retryPassword {
+				failures = append(failures, fails...)
+				break
 			}
+			var wrong []string
+			for _, f := range fails {
+				if errors.Is(f.err, core.ErrWrongSecret) {
+					wrong = append(wrong, f.path)
+				} else {
+					failures = append(failures, f)
+				}
+			}
+			if len(wrong) == 0 {
+				break
+			}
+			p, err := zenity.Entry(fmt.Sprintf("That password didn't open %s. Try another password?", describe(wrong)),
+				dialogOptions(zenity.HideText(), zenity.OKLabel("Try again"), zenity.Width(560))...)
+			if err != nil {
+				for _, path := range wrong {
+					failures = append(failures, failure{path, errors.New("wrong password")})
+				}
+				break
+			}
+			current.Password = p
+			todo = wrong
 		}
-		if len(pwWrong) == 0 {
-			break
-		}
-		p, err := zenity.Entry(fmt.Sprintf("That password didn't open %s. Try another password?", describe(pwWrong)),
-			dialogOptions(zenity.HideText(), zenity.OKLabel("Try again"), zenity.Width(560))...)
+	}
+
+	process(plan.Key, opener, false)
+	if len(plan.Dual) > 0 {
+		p, err := zenity.Entry("Enter the separate second-factor password for "+describe(plan.Dual)+".",
+			dialogOptions(zenity.HideText(), zenity.Width(560))...)
 		if err != nil {
-			for _, w := range pwWrong {
-				failures = append(failures, failure{w, errors.New("wrong password")})
-			}
-			break
+			return
 		}
-		opener = core.Opener{Password: p}
-		todo = pwWrong
+		dualOpener := opener
+		dualOpener.Password = p
+		process(plan.Dual, dualOpener, true)
+	}
+	if len(plan.Password) > 0 {
+		p, err := zenity.Entry("Enter the password for "+describe(plan.Password)+".",
+			dialogOptions(zenity.HideText(), zenity.Width(560))...)
+		if err != nil {
+			return
+		}
+		process(plan.Password, core.Opener{Password: p}, true)
 	}
 	summarize("Unlocked", "", results, failures, skipped)
 }

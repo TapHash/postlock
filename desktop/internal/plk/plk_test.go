@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 )
@@ -84,6 +85,39 @@ func TestKEMRoundTripAndMultipleRecipients(t *testing.T) {
 	}
 }
 
+func TestDualFactorOuterKind(t *testing.T) {
+	id, err := GenerateKEMIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, fileKey, err := EncryptDual(&buf, id.Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(fileKey)
+	if _, err := w.Write([]byte("inner age payload")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	kind, err := Inspect(bytes.NewReader(buf.Bytes()))
+	if err != nil || kind != KindDual {
+		t.Fatalf("kind = %v, err = %v", kind, err)
+	}
+	got, err := open(buf.Bytes(), id)
+	if err != nil || string(got) != "inner age payload" {
+		t.Fatalf("dual outer round trip: %v", err)
+	}
+	if _, err := open(buf.Bytes(), NewPasswordIdentity("separate password")); !errors.Is(err, ErrWrongSecret) {
+		t.Fatalf("password opened dual outer layer: %v", err)
+	}
+	if _, _, err := EncryptDual(&bytes.Buffer{}, fastPassword("not a key recipient")); err == nil {
+		t.Fatal("dual-factor accepted a password recipient for the outer layer")
+	}
+}
+
 func TestSeedRestoresKey(t *testing.T) {
 	a, _ := GenerateKEMIdentity()
 	b, err := NewKEMIdentity(a.Seed())
@@ -94,6 +128,225 @@ func TestSeedRestoresKey(t *testing.T) {
 	if got, err := open(ct, b); err != nil || string(got) != "hi" {
 		t.Fatal(err)
 	}
+}
+
+// Importing the same FIPS 203 d || z seed must reproduce the exact seed and
+// the exact derived encapsulation key, not merely a key that happens to work.
+func TestSeedImportIsByteForByteDeterministic(t *testing.T) {
+	first, err := GenerateKEMIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := first.Seed()
+	defer clear(seed)
+	if len(seed) != 64 {
+		t.Fatalf("ML-KEM-1024 seed length = %d, want 64", len(seed))
+	}
+
+	second, err := NewKEMIdentity(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := NewKEMIdentity(bytes.Clone(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, got := range map[string][]byte{
+		"second seed": second.Seed(),
+		"third seed":  third.Seed(),
+	} {
+		if !bytes.Equal(got, seed) {
+			clear(got)
+			t.Fatalf("%s differs byte-for-byte from imported seed", name)
+		}
+		clear(got)
+	}
+	wantEK := first.Recipient().Bytes()
+	if !bytes.Equal(second.Recipient().Bytes(), wantEK) ||
+		!bytes.Equal(third.Recipient().Bytes(), wantEK) {
+		t.Fatal("identical seed imports produced different ML-KEM encapsulation keys")
+	}
+
+	// Matching public keys are not the only invariant: every imported private
+	// key must decapsulate the same ciphertext to the same shared secret.
+	shared, ciphertext := first.Recipient().ek.Encapsulate()
+	defer clear(shared)
+	for name, imported := range map[string]*KEMIdentity{
+		"original": first,
+		"second":   second,
+		"third":    third,
+	} {
+		recovered, err := imported.dk.Decapsulate(ciphertext)
+		if err != nil {
+			t.Fatalf("%s decapsulation failed: %v", name, err)
+		}
+		if !bytes.Equal(recovered, shared) {
+			clear(recovered)
+			t.Fatalf("%s import derived a different decapsulation secret", name)
+		}
+		clear(recovered)
+	}
+}
+
+// Seed returns caller-owned bytes: clearing or modifying the export must not
+// mutate the live decapsulation key.
+func TestSeedReturnsIndependentCopy(t *testing.T) {
+	id, err := GenerateKEMIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := id.Seed()
+	modified := id.Seed()
+	modified[0] ^= 0xff
+	clear(modified)
+
+	got := id.Seed()
+	defer clear(got)
+	if !bytes.Equal(got, original) {
+		t.Fatal("modifying an exported seed changed the live key")
+	}
+	restored, err := NewKEMIdentity(original)
+	if err != nil || !bytes.Equal(id.Recipient().Bytes(), restored.Recipient().Bytes()) {
+		t.Fatalf("original seed no longer restores the key: %v", err)
+	}
+	clear(original)
+}
+
+// NewKEMIdentity must reject malformed seeds without panicking or accepting
+// a truncated/extended value.
+func TestNewKEMIdentityRejectsInvalidSeedLengths(t *testing.T) {
+	for _, n := range []int{0, 1, 31, 32, 63, 65, 96, 128} {
+		t.Run(fmt.Sprintf("length_%d", n), func(t *testing.T) {
+			seed := make([]byte, n)
+			if id, err := NewKEMIdentity(seed); err == nil {
+				if id != nil {
+					t.Fatal("invalid seed unexpectedly returned an identity")
+				}
+				t.Fatal("invalid seed length was accepted")
+			}
+		})
+	}
+}
+
+// Import must own the seed material: modifying the caller's input after import
+// must not change the key already constructed from it.
+func TestNewKEMIdentityDoesNotAliasInputSeed(t *testing.T) {
+	input := rnd(64)
+	want := bytes.Clone(input)
+	id, err := NewKEMIdentity(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(input)
+
+	got := id.Seed()
+	defer clear(got)
+	if !bytes.Equal(got, want) {
+		t.Fatal("imported identity retained an alias to the caller's seed buffer")
+	}
+	again, err := NewKEMIdentity(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(id.Recipient().Bytes(), again.Recipient().Bytes()) {
+		t.Fatal("mutating the caller's seed changed the derived public key")
+	}
+	clear(want)
+}
+
+// Exercise determinism across many unrelated seed values, not just one key
+// generated by the library itself.
+func TestSeedImportDeterministicAcrossManySeeds(t *testing.T) {
+	for i := 0; i < 32; i++ {
+		seed := rnd(64)
+		first, err := NewKEMIdentity(seed)
+		if err != nil {
+			clear(seed)
+			t.Fatalf("seed %d: first import: %v", i, err)
+		}
+		second, err := NewKEMIdentity(seed)
+		if err != nil {
+			clear(seed)
+			t.Fatalf("seed %d: second import: %v", i, err)
+		}
+		if got := first.Seed(); !bytes.Equal(got, seed) {
+			clear(got)
+			clear(seed)
+			t.Fatalf("seed %d: first import changed seed bytes", i)
+		} else {
+			clear(got)
+		}
+		if got := second.Seed(); !bytes.Equal(got, seed) {
+			clear(got)
+			clear(seed)
+			t.Fatalf("seed %d: second import changed seed bytes", i)
+		} else {
+			clear(got)
+		}
+		if !bytes.Equal(first.Recipient().Bytes(), second.Recipient().Bytes()) {
+			clear(seed)
+			t.Fatalf("seed %d: imports derived different encapsulation keys", i)
+		}
+		clear(seed)
+	}
+}
+
+// Fuzz malformed and valid seed inputs. A successful import must be stable
+// when exported and imported again; this also checks for parser panics.
+func FuzzNewKEMIdentity(f *testing.F) {
+	f.Add(make([]byte, 64))
+	f.Add([]byte{})
+	f.Add([]byte{1})
+	f.Add(bytes.Repeat([]byte{0xa5}, 64))
+	f.Fuzz(func(t *testing.T, seed []byte) {
+		id, err := NewKEMIdentity(seed)
+		if err != nil {
+			return
+		}
+		if id == nil {
+			t.Fatal("successful import returned a nil identity")
+		}
+		got := id.Seed()
+		defer clear(got)
+		if len(got) != 64 || !bytes.Equal(got, seed) {
+			t.Fatalf("successful import did not preserve the exact 64-byte seed (got %d bytes)", len(got))
+		}
+		restored, err := NewKEMIdentity(got)
+		if err != nil {
+			t.Fatalf("re-import failed: %v", err)
+		}
+		if !bytes.Equal(restored.Seed(), seed) ||
+			!bytes.Equal(restored.Recipient().Bytes(), id.Recipient().Bytes()) {
+			t.Fatal("re-import changed seed or derived encapsulation key")
+		}
+	})
+}
+
+// Fuzz public-key decoding. Accepted encodings must round-trip to the same
+// canonical encapsulation-key bytes.
+func FuzzNewKEMRecipient(f *testing.F) {
+	f.Add([]byte{})
+	f.Add(make([]byte, 1568))
+	f.Add(bytes.Repeat([]byte{0xff}, 1568))
+	id, err := GenerateKEMIdentity()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(id.Recipient().Bytes())
+	f.Fuzz(func(t *testing.T, encoded []byte) {
+		recipient, err := NewKEMRecipient(encoded)
+		if err != nil {
+			return
+		}
+		if recipient == nil {
+			t.Fatal("successful public-key parse returned nil")
+		}
+		got := recipient.Bytes()
+		if len(got) != 1568 || !bytes.Equal(got, encoded) {
+			t.Fatal("accepted public key did not round-trip canonically")
+		}
+	})
 }
 
 func TestEveryByteIsAuthenticated(t *testing.T) {
@@ -228,11 +481,16 @@ func TestArmor(t *testing.T) {
 
 func FuzzDecrypt(f *testing.F) {
 	id, _ := GenerateKEMIdentity()
-	var buf bytes.Buffer
-	w, _, _ := Encrypt(&buf, id.Recipient())
-	w.Write([]byte("seed"))
-	w.Close()
-	f.Add(buf.Bytes())
+	var keyFile bytes.Buffer
+	keyWriter, _, _ := Encrypt(&keyFile, id.Recipient())
+	keyWriter.Write([]byte("key seed"))
+	keyWriter.Close()
+	var dualFile bytes.Buffer
+	dualWriter, _, _ := EncryptDual(&dualFile, id.Recipient())
+	dualWriter.Write([]byte("dual seed"))
+	dualWriter.Close()
+	f.Add(keyFile.Bytes())
+	f.Add(dualFile.Bytes())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r, err := Decrypt(bytes.NewReader(data), id)
 		if err == nil {

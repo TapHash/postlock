@@ -1,0 +1,11 @@
+[package]
+name = "mlkem-rust-vectors"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "=0.22.1"
+ml-kem = { version = "=0.3.4", features = ["zeroize"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"

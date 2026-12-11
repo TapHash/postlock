@@ -333,15 +333,101 @@ func TestKeyRoundTripAndMultipleRecipients(t *testing.T) {
 	}
 }
 
-func TestPasswordAndKeysCantMix(t *testing.T) {
+func TestDualFactorRoundTrip(t *testing.T) {
+	id := newID(t)
+	other := newID(t)
+	plain := []byte("only the key and second-factor password can open this")
+	secret := Secret{Password: testPass, Keys: []*PublicKey{id.PublicKey()}}
+	sealed, err := LockBytes(plain, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, err := InspectReader(bytes.NewReader(sealed)); err != nil || kind != KindDual {
+		t.Fatalf("dual-factor kind: %v, %v", kind, err)
+	}
+	opener := Opener{Password: testPass, Identities: []*Identity{id}}
+	if got, err := UnlockBytes(sealed, opener); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("dual-factor round trip: %v", err)
+	}
+	for name, partial := range map[string]Opener{
+		"password only":  {Password: testPass},
+		"key only":       {Identities: []*Identity{id}},
+		"wrong password": {Password: "a different second-factor password", Identities: []*Identity{id}},
+		"wrong key":      {Password: testPass, Identities: []*Identity{other}},
+	} {
+		if _, err := UnlockBytes(sealed, partial); !errors.Is(err, ErrWrongSecret) {
+			t.Fatalf("%s opened a dual-factor file: %v", name, err)
+		}
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "dual.txt")
+	writeFile(t, src, plain)
+	res, err := LockFile(src, secret, LockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := PlanUnlock([]string{res.Dst})
+	if len(plan.Dual) != 1 || len(plan.Password)+len(plan.Key) != 0 {
+		t.Fatalf("unexpected unlock plan: %+v", plan)
+	}
+	out, err := Unlock(res.Dst, opener, UnlockOptions{AutoRename: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(out.Dst); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("file round trip: %v", err)
+	}
+}
+
+func TestDualFactorRequiresInnerScrypt(t *testing.T) {
+	id := newID(t)
+	var sealed bytes.Buffer
+	outer, fileKey, err := plk.EncryptDual(&sealed, id.PublicKey().Outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(fileKey)
+	inner, err := age.Encrypt(outer, id.PublicKey().Inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inner.Write([]byte("inner key only")); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = UnlockBytes(sealed.Bytes(), Opener{Password: testPass, Identities: []*Identity{id}})
+	if err == nil {
+		t.Fatal("dual-factor metadata accepted an inner key-only age layer")
+	}
+}
+
+func TestDualFactorInnerHeaderLimit(t *testing.T) {
+	header := append([]byte("age-encryption.org/v1\n"), bytes.Repeat([]byte("x"), maxInnerAgeHeaderBytes+1)...)
+	header = append(header, '\n')
+	if _, err := requireInnerScrypt(bytes.NewReader(header)); err == nil {
+		t.Fatal("accepted an oversized inner age header line")
+	}
+}
+
+func FuzzRequireInnerScrypt(f *testing.F) {
+	f.Add([]byte("age-encryption.org/v1\n-> scrypt c2FsdA 18\n--- bWFj\n"))
+	f.Add([]byte("age-encryption.org/v1\n-> mlkem768x25519 abc\n--- bWFj\n"))
+	f.Add([]byte("age-encryption.org/v1\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = requireInnerScrypt(bytes.NewReader(data))
+	})
+}
+
+func TestEmptySecretAndWeakPasswordAreRejected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.txt")
 	writeFile(t, src, []byte("x"))
-	s := keySecret(newID(t))
-	s.Password = testPass
-	if _, err := LockFile(src, s, LockOptions{}); err == nil {
-		t.Fatal("password mixed with key must be refused")
-	}
 	if _, err := LockFile(src, Secret{}, LockOptions{}); err == nil {
 		t.Fatal("empty secret accepted")
 	}
@@ -667,6 +753,68 @@ func TestIdentityText(t *testing.T) {
 	if _, err := ParseIdentityText(damaged); err == nil {
 		t.Fatal("damaged secret key accepted")
 	}
+}
+
+func TestIdentityTextRejectsEverySeedAndChecksumByteMutation(t *testing.T) {
+	id := newID(t)
+	text := id.Text()
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], secretPrefix) {
+		t.Fatal("unexpected identity text encoding")
+	}
+	raw, err := b64.DecodeString(strings.TrimPrefix(lines[1], secretPrefix))
+	if err != nil || len(raw) != 64+checksumSize {
+		t.Fatalf("decode seed: len=%d err=%v", len(raw), err)
+	}
+	defer clear(raw)
+
+	for i := range raw {
+		mutated := bytes.Clone(raw)
+		mutated[i] ^= 1
+		badLine := secretPrefix + b64.EncodeToString(mutated)
+		clear(mutated)
+		badText := strings.Replace(text, lines[1], badLine, 1)
+		if _, err := ParseIdentityText(badText); err == nil {
+			t.Fatalf("accepted a one-bit mutation at encoded seed/checksum byte %d", i)
+		}
+	}
+}
+
+func TestIdentityTextRejectsDuplicateSecretLines(t *testing.T) {
+	id := newID(t)
+	lines := strings.Split(strings.TrimSpace(id.Text()), "\n")
+	for name, text := range map[string]string{
+		"duplicate ML-KEM seed": lines[0] + "\n" + lines[1] + "\n" + lines[1],
+		"duplicate X-Wing key":  lines[0] + "\n" + lines[0] + "\n" + lines[1],
+	} {
+		if _, err := ParseIdentityText(text); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func FuzzParseIdentityText(f *testing.F) {
+	id, err := GenerateIdentity()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(id.Text())
+	f.Add("")
+	f.Add("POSTLOCK-SECRET-KEY-1")
+	f.Fuzz(func(t *testing.T, text string) {
+		parsed, err := ParseIdentityText(text)
+		if err != nil {
+			return
+		}
+		if parsed == nil || parsed.Outer == nil || parsed.Inner == nil {
+			t.Fatal("parser returned an incomplete identity without an error")
+		}
+		seed := parsed.Outer.Seed()
+		if len(seed) != 64 {
+			t.Fatalf("successful parse returned a %d-byte ML-KEM seed", len(seed))
+		}
+		clear(seed)
+	})
 }
 
 func TestKeyStore(t *testing.T) {

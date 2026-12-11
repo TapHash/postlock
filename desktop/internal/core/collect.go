@@ -9,6 +9,7 @@ import (
 type Plan struct {
 	Password []string // files locked with a password
 	Key      []string // files locked to post-quantum keys
+	Dual     []string // files requiring a key and a separate password
 	Bad      map[string]error
 }
 
@@ -33,6 +34,8 @@ func PlanUnlock(paths []string) Plan {
 			p.Password = append(p.Password, path)
 		case k == KindKey:
 			p.Key = append(p.Key, path)
+		case k == KindDual:
+			p.Dual = append(p.Dual, path)
 		default:
 			p.Bad[path] = ErrNotLocked
 		}

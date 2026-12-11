@@ -121,8 +121,8 @@
 
   function syncShows() {
     document.querySelectorAll("[data-show]").forEach((node) => {
-      const [name, value] = node.getAttribute("data-show").split("=");
-      node.hidden = radio(name) !== value;
+      const [name, values] = node.getAttribute("data-show").split("=");
+      node.hidden = !values.split(",").includes(radio(name));
     });
   }
   document.querySelectorAll('input[type="radio"]').forEach((r) => r.addEventListener("change", () => {
@@ -199,11 +199,19 @@
     const level = strength(lockPw.value);
     meter.dataset.level = String(level);
     meter.firstElementChild.style.width = (level * 25) + "%";
+    const dual = radio("lock-method") === "dual";
+    const note = dual
+      ? " In Dual-Factor mode this is a separate second factor; do not reuse your key-file passphrase."
+      : " Anyone with the password can unlock, and nobody can recover it if it’s lost.";
     $("lock-pw-hint").textContent = level
-      ? strengthText[level] + ". Anyone with the password can unlock, and nobody can recover it if it’s lost."
-      : "Use at least 12 characters. Anyone with the password can unlock, and nobody can recover it if it’s lost.";
+      ? strengthText[level] + "." + note
+      : "Use at least 12 characters." + note;
     lockPw.removeAttribute("aria-invalid");
   });
+  document.querySelectorAll('input[name="lock-method"]').forEach((input) => {
+    input.addEventListener("change", () => lockPw.dispatchEvent(new Event("input")));
+  });
+  lockPw.dispatchEvent(new Event("input"));
   $("lock-pw-gen").addEventListener("click", () => {
     const pw = generatePassword();
     lockPw.value = pw;
@@ -266,8 +274,12 @@
         const problem = checkNewPassword(lockPw.value, lockPw2.value);
         if (problem) { lockPw.setAttribute("aria-invalid", "true"); throw new Error(problem); }
         secret = { password: lockPw.value };
-      } else {
+      } else if (how === "key") {
         secret = { keys: parsePublicKeys($("lock-keys").value) };
+      } else {
+        const problem = checkNewPassword(lockPw.value, lockPw2.value);
+        if (problem) { lockPw.setAttribute("aria-invalid", "true"); throw new Error(problem); }
+        secret = { password: lockPw.value, keys: parsePublicKeys($("lock-keys").value) };
       }
     } catch (err) {
       setStatus(status, "error", err.message);
@@ -289,7 +301,7 @@
         save.addEventListener("click", () => download(new Blob([armored], { type: "text/plain" }), "message.txt.plk"));
         out.append(el("h3", { text: "Your locked message" }), area, el("div", { class: "row" }, copy, save));
         setStatus(status, "ok", "Locked. Send the text above; it can only be unlocked " +
-          (how === "password" ? "with the password." : "by the owner of the key."));
+          (how === "password" ? "with the password." : how === "dual" ? "by the key owner with the separate second-factor password." : "by the owner of the key."));
       } else {
         const files = lockFiles.get();
         if (!files.length) throw new Error("Choose at least one file to lock.");
@@ -371,22 +383,26 @@
     }
     if (seq !== detectSeq) return; // a newer selection is being processed
 
-    const need = new Set();
-    for (const it of items) {
-      if (!it.kind) problems.push(it.name + " isn’t a Postlock file.");
-      else need.add(it.kind);
-    }
+    const kinds = new Set(items.map((it) => it.kind));
+    const needPassword = kinds.has("password");
+    const needDual = kinds.has("dual");
+    const needKey = kinds.has("key") || needDual;
     unlockItems = items.filter((it) => it.kind);
-    $("unlock-pw-wrap").hidden = !need.has("password");
-    $("unlock-key-wrap").hidden = !need.has("key");
+    $("unlock-pw-wrap").hidden = !needPassword;
+    $("unlock-dual-pw-wrap").hidden = !needDual;
+    $("unlock-key-wrap").hidden = !needKey;
     if (!items.length && !problems.length) {
       note.textContent = "Add a locked file or message and Postlock will tell you what’s needed.";
-    } else if (!need.size) {
+    } else if (!kinds.size) {
       note.textContent = problems.join(" ");
+    } else if (needDual && needPassword) {
+      note.textContent = "This selection contains both password-only and Dual-Factor files. Enter each password separately; the matching Postlock private key is also required for Dual-Factor files." + (problems.length ? " " + problems.join(" ") : "");
+    } else if (needDual) {
+      note.textContent = "Dual-Factor files require both the matching Postlock private key and the separate second-factor password." + (problems.length ? " " + problems.join(" ") : "");
     } else {
       const parts = [];
-      if (need.has("password")) parts.push("the password");
-      if (need.has("key")) parts.push("your Postlock key file");
+      if (needPassword) parts.push("the password");
+      if (needKey) parts.push("your Postlock key file");
       note.textContent = "You’ll need " + parts.join(" and ") + "." + (problems.length ? " " + problems.join(" ") : "");
     }
   }
@@ -432,28 +448,37 @@
     }
     go.disabled = true;
     const opener = { identities: [] };
+    const needsPassword = unlockItems.some((it) => it.kind === "password");
+    const needsDualPassword = unlockItems.some((it) => it.kind === "dual");
     try {
-      if (!$("unlock-pw-wrap").hidden && $("unlock-pw").value) opener.password = $("unlock-pw").value;
-      if (!$("unlock-key-wrap").hidden) {
+      if (needsPassword && !$("unlock-pw").value) throw new Error("Enter the password for password-only files.");
+      if (needsDualPassword && !$("unlock-dual-pw").value) throw new Error("Enter the separate Dual-Factor second password.");
+      if (unlockItems.some((it) => it.kind === "key" || it.kind === "dual")) {
         const pasted = $("unlock-key").value.trim();
         if (pasted) {
           opener.identities.push(await PL.parseIdentityText(pasted));
         } else if (unlockKeyBytes) {
           setStatus(status, "busy", "Opening your key file…");
           opener.identities.push(await PL.loadIdentity(unlockKeyBytes, $("unlock-keypass").value));
+        } else {
+          throw new Error("Load your Postlock private key file or paste its two secret key lines.");
         }
       }
-      if (opener.password == null && !opener.identities.length) throw new Error("Enter the password or load your key file first.");
     } catch (err) {
       setStatus(status, "error", explain(err));
       go.disabled = false;
       return;
     }
+    const openerFor = (item) => {
+      if (item.kind === "dual") return { password: $("unlock-dual-pw").value, identities: opener.identities };
+      if (item.kind === "password") return { password: $("unlock-pw").value };
+      return { identities: opener.identities };
+    };
 
     try {
       if (radio("unlock-input") === "text") {
         setStatus(status, "busy", "Unlocking…");
-        const bytes = new Uint8Array(await (await PL.unlockBlob(unlockItems[0].blob, opener)).arrayBuffer());
+        const bytes = new Uint8Array(await (await PL.unlockBlob(unlockItems[0].blob, openerFor(unlockItems[0]))).arrayBuffer());
         const text = dec.decode(bytes);
         const area = el("textarea", { readonly: true, rows: "10", "aria-label": "Unlocked message" });
         area.value = text;
@@ -472,7 +497,7 @@
           setStatus(status, "busy", `Unlocking ${i + 1} of ${unlockItems.length}: ${it.name}`);
           try {
             // The blob only exists once both layers decrypted and authenticated.
-            const blob = await PL.unlockBlob(it.blob, opener);
+            const blob = await PL.unlockBlob(it.blob, openerFor(it));
             const name = unlockedName(it.name);
             const btn = el("button", { type: "button", class: "btn btn-primary btn-small", text: "Download" });
             btn.addEventListener("click", () => download(blob, name));
@@ -488,6 +513,7 @@
           ok ? `Unlocked ${ok} of ${unlockItems.length}.` : "Nothing was unlocked.");
       }
       $("unlock-pw").value = "";
+      $("unlock-dual-pw").value = "";
       $("unlock-keypass").value = "";
     } catch (err) {
       setStatus(status, "error", explain(err));

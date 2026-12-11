@@ -27,6 +27,7 @@ Usage:
       -m, --me                      lock to your own post-quantum key
       -r, --to KEY                  lock to someone's public key (plk1…), repeatable
       -R, --to-file FILE            lock to every public key listed in FILE
+          --dual-factor             require a recipient key and a separate password
           --rm                      remove originals after the locked copy is verified
   postlock unlock [options] FILE...
       -i, --key FILE                use this key file instead of your Postlock key
@@ -42,6 +43,7 @@ Usage:
 
 Every file gets two independent layers: ML-KEM-1024 or Argon2id with AES-256-GCM
 outside, X-Wing (ML-KEM-768 + X25519) or scrypt with ChaCha20-Poly1305 inside.
+Dual-Factor requires a Postlock private key and a separate inner-layer password.
 Nothing is ever overwritten; output is verified before originals are removed.
 `
 
@@ -148,7 +150,7 @@ func cmdLock(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkKnown(flags, "p", "password", "m", "me", "r", "to", "R", "to-file", "rm"); err != nil {
+	if err := checkKnown(flags, "p", "password", "m", "me", "r", "to", "R", "to-file", "dual-factor", "rm"); err != nil {
 		return err
 	}
 	if len(paths) == 0 {
@@ -196,9 +198,19 @@ func cmdLock(args []string) error {
 		}
 		secret.Keys = append(secret.Keys, pub)
 	}
-	if has(flags, "p", "password") || len(secret.Keys) == 0 {
+	if has(flags, "dual-factor") {
+		if len(secret.Keys) == 0 {
+			return errors.New("--dual-factor requires at least one recipient key (-m, --to or --to-file)")
+		}
+		if has(flags, "p", "password") {
+			return errors.New("--dual-factor already asks for a separate password; don't combine it with -p")
+		}
+		if secret.Password, err = askNewSecret("Separate second-factor password (not the key-file passphrase)"); err != nil {
+			return err
+		}
+	} else if has(flags, "p", "password") || len(secret.Keys) == 0 {
 		if len(secret.Keys) > 0 {
-			return errors.New("a password can't be combined with keys")
+			return errors.New("a password can't be combined with keys; use --dual-factor to require both")
 		}
 		if secret.Password, err = askNewSecret("Password"); err != nil {
 			return err
@@ -260,20 +272,15 @@ func cmdUnlock(args []string) error {
 		fmt.Fprintf(os.Stderr, "skipped  %s: %v\n", p, e)
 	}
 
-	var opener core.Opener
-	if len(plan.Password) > 0 {
-		if opener.Password, err = askSecret("Password: "); err != nil {
-			return err
-		}
-	}
-	if len(plan.Key) > 0 {
+	var keyOpener core.Opener
+	if len(plan.Key)+len(plan.Dual) > 0 {
 		if keyFiles := append(flags["i"], flags["key"]...); len(keyFiles) > 0 {
 			for _, kf := range keyFiles {
 				id, err := loadKeyFile(kf)
 				if err != nil {
 					return err
 				}
-				opener.Identities = append(opener.Identities, id)
+				keyOpener.Identities = append(keyOpener.Identities, id)
 			}
 		} else {
 			ks, err := core.DefaultKeyStore()
@@ -288,20 +295,47 @@ func cmdUnlock(args []string) error {
 			if err != nil {
 				return err
 			}
-			opener.Identities = append(opener.Identities, id)
+			keyOpener.Identities = append(keyOpener.Identities, id)
 		}
+	}
+
+	type unlockGroup struct {
+		paths  []string
+		opener core.Opener
+	}
+	var groups []unlockGroup
+	if len(plan.Key) > 0 {
+		groups = append(groups, unlockGroup{paths: plan.Key, opener: keyOpener})
+	}
+	if len(plan.Dual) > 0 {
+		pass, err := askSecret("Separate second-factor password: ")
+		if err != nil {
+			return err
+		}
+		dualOpener := keyOpener
+		dualOpener.Password = pass
+		groups = append(groups, unlockGroup{paths: plan.Dual, opener: dualOpener})
+	}
+	if len(plan.Password) > 0 {
+		pass, err := askSecret("Password: ")
+		if err != nil {
+			return err
+		}
+		groups = append(groups, unlockGroup{paths: plan.Password, opener: core.Opener{Password: pass}})
 	}
 
 	opts := core.UnlockOptions{Extract: !has(flags, "no-extract"), RemoveEncrypted: has(flags, "rm")}
 	failed := len(plan.Bad)
-	for _, p := range append(plan.Password, plan.Key...) {
-		res, err := core.Unlock(p, opener, opts)
-		if err != nil {
-			failed++
-			fmt.Fprintf(os.Stderr, "failed   %s: %v\n", p, err)
-			continue
+	for _, group := range groups {
+		for _, path := range group.paths {
+			res, err := core.Unlock(path, group.opener, opts)
+			if err != nil {
+				failed++
+				fmt.Fprintf(os.Stderr, "failed   %s: %v\n", path, err)
+				continue
+			}
+			report("unlocked", res)
 		}
-		report("unlocked", res)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d failed", failed, len(paths))
