@@ -7,7 +7,7 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "@noble/hashes": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "@noble/post-quantum": "0.5.4",
     "@scure/base": "2.4.0",
     "age-encryption": "0.3.1"
